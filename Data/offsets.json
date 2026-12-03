@@ -1,0 +1,126 @@
+{
+  "ProcessName": "trose",
+  "PipeName": "RoseOnlinePacketPipe",
+  "Signatures": [
+    {
+      "Name": "Wine_GameBase",
+      "Source": "WineBotRose",
+      "Kind": "RipRelativeEnd",
+      "Pattern": "83 f8 07 0f 8f ?? ?? ?? ?? 48 63 0f 48 8b 05 ?? ?? ?? ??"
+    },
+    {
+      "Name": "Wine_PlayerBase",
+      "Source": "WineBotRose",
+      "Kind": "RipRelativeEnd",
+      "Pattern": "74 ?? b0 ?? EB ?? 32 c0 45 84 f6 75 ?? 84 c0 75 ?? 48 8b 0d ?? ?? ?? ??"
+    },
+    {
+      "Name": "Wine_NetworkClass",
+      "Source": "WineBotRose",
+      "Kind": "RipRelativeEnd",
+      "Pattern": "48 8B 47 28 48 8D 4F 28 FF 90 D8 01 00 00 48 8B 0D ?? ?? ?? ??"
+    },
+    {
+      "Name": "Wine_GetInventoryItemDetails",
+      "Source": "WineBotRose",
+      "Kind": "FunctionStart",
+      "Pattern": "48 89 5c 24 08 57 48 83 ec ?? 48 8b f9 48 8d 59 50 e8 ?? ?? ?? ?? 83 f8 ?? 75 ?? 48 8b 0d ?? ?? ?? ??"
+    },
+    {
+      "Name": "Wine_UseItem",
+      "Source": "WineBotRose",
+      "Kind": "FunctionStart",
+      "Pattern": "40 53 48 83 ec 20 48 83 79 30 00 48 8b d9"
+    },
+    {
+      "Name": "Wine_AttackWithSkill",
+      "Source": "WineBotRose",
+      "Kind": "RipRelativeEnd",
+      "Pattern": "4c 8d 44 24 20 8b d0 e8 ?? ?? ?? ??"
+    },
+    {
+      "Name": "Wine_NormalAttack",
+      "Source": "WineBotRose",
+      "Kind": "RipRelativeEnd",
+      "Pattern": "48 8b cf e8 ?? ?? ?? ?? 84 c0 0f 84 ?? ?? ?? ?? 40 84 f6 0f 84 ?? ?? ?? ?? 48 8b 0d ?? ?? ?? ?? 8b d3 48 81 c1 ?? ?? ?? ?? e8 ?? ?? ?? ??"
+    },
+    {
+      "Name": "Wine_MoveToPoint",
+      "Source": "WineBotRose",
+      "Kind": "RipRelativeEnd",
+      "Pattern": "48 8b cf e8 ?? ?? ?? ?? 84 c0 ?? ?? ?? ?? ?? ?? 48 8b 0d ?? ?? ?? ?? 4c 8b c6 48 81 c1 ?? ?? ?? ?? 33 d2 e8 ?? ?? ?? ??"
+    },
+    {
+      "Name": "Wine_PickUp",
+      "Source": "WineBotRose",
+      "Kind": "RipRelativeEnd",
+      "Pattern": "48 85 f6 74 ?? 48 8b 06 48 8b ce 48 8b 1d ?? ?? ?? ?? ff 50 ?? 0f bf 56 ?? 48 8d 8b ?? ?? ?? ?? 4c 8b c0 e8 ?? ?? ?? ??"
+    },
+    {
+      "Name": "Ext_CharacterBase",
+      "Source": "RoseOnlineBot",
+      "Kind": "RipRelativeAnchor7",
+      "Pattern": "0f b7 8c 48 0a 00 02 00 66 89 4a 06 8b 07 48 8b 4b 28 89 41 08 48 8b 4b 28 8b 47 04 89 41 0c ^"
+    },
+    {
+      "Name": "Ext_EngineBase",
+      "Source": "RoseOnlineBot",
+      "Kind": "RipRelativeAnchor7Minus6",
+      "Pattern": "48 63 ca 48 8b 9c c8 78 20 02 00 48 85 db"
+    },
+    {
+      "Name": "Ext_CurrentTargetId",
+      "Source": "RoseOnlineBot",
+      "Kind": "RipRelativeAnchor7",
+      "Pattern": "?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? 3b c3 0f 94 c3 48 8b 07 48 8b cf ff 50 40 83 e8 06"
+    },
+    {
+      "Name": "Ext_InventoryRenderer",
+      "Source": "RoseOnlineBot",
+      "Kind": "RipRelativeAnchor7",
+      "Pattern": "48 8b 51 08 48 8b 01 48 89 02 48 8b 11 48 8b 41 08 48 89 42 08 49 ff 88 08 04 00 00 ba 18 00 00 00 ?? ?? ?? ?? ?? 48 8b 37 48 b8 aa aa aa aa aa aa aa 0a 48 39 47 08 ?? ?? 48 89 7c 24 20 48 c7 44 24 28 00 00 00 00 b9 18 00 00 00 ?? ?? ?? ?? ff 48 89 58 10 48 ff 47 08 48 8b 4e 08 48 89 30 48 89 48 08 48 89 46 08 48 89 01 ^"
+    },
+    {
+      "Name": "Ext_InventoryUIBase",
+      "Source": "RoseOnlineBot",
+      "Kind": "RipRelativeAnchor7",
+      "Pattern": "48 8b 5c 24 30 b0 01 48 83 c4 38 c3 41 b9 ff ff ff ff c7 44 24 20 ff ff ff ff 41 b0 01 ^ ?? ?? ?? ?? ?? ?? ?? 41 8d 51 1d"
+    },
+    {
+      "Name": "Ext_NoClip",
+      "Source": "RoseOnlineBot",
+      "Kind": "PatchLocation",
+      "Pattern": "?? ?? ?? ?? 8b 47 58 f2 0f 10 47 50 f2 0f 11 47 68 89 47 70 f2 0f 11 41 10 8b 47 58"
+    }
+  ],
+  "StructOffsets": {
+    "Wine_ObjectTableOffset": "0x22088",
+    "Wine_ObjectIdListOffset": "0x22058",
+    "Wine_ObjectCountOffset": "0x2A088",
+    "Wine_DropListHeadOffset": "0x2A0C0",
+    "Wine_PlayerHpOffset": "0x3980",
+    "Wine_PlayerMaxHpOffset": "0x3B2C",
+    "Wine_PlayerMpOffset": "0x3984",
+    "Wine_PlayerMaxMpOffset": "0x3B38",
+    "Wine_PlayerBuffListOffset": "0x640",
+    "Wine_PlayerBuffCountOffset": "0x648",
+    "Wine_PlayerNameOffset": "0x9A8",
+    "Wine_NpcHpOffset": "0xF0",
+    "Wine_NpcMaxHpOffset": "0xF8",
+    "Wine_NpcMobIdOffset": "0x368",
+    "Wine_NetworkSubOffset": "0x16B8",
+    "Ext_ObjectTableOffset": "0x22078",
+    "Ext_ObjectIdListOffset": "0x22050",
+    "Ext_DbIdTableOffset": "0x2000A",
+    "Ext_PlayerIdOffset": "0x1C",
+    "Ext_PlayerAnimationOffset": "0x58",
+    "Ext_PlayerHpOffset": "0x3AE8",
+    "Ext_PlayerMaxHpOffset": "0x4620",
+    "Ext_PlayerMpOffset": "0x3AEC",
+    "Ext_PlayerMaxMpOffset": "0x4624",
+    "Ext_PlayerInventoryOffset": "0x3D58",
+    "Ext_NpcHpOffset": "0xE8",
+    "Ext_NpcMaxHpOffset": "0xF0",
+    "Ext_NpcStbIdOffset": "0x2C0"
+  }
+}
