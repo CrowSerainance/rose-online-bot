@@ -25,8 +25,9 @@ public sealed class SimpleActionConfig
     // Auto-Loot on Kill
     public bool AutoLootEnabled { get; set; } = true;
     public string LootKey { get; set; } = "Space";
-    public int LootPressCount { get; set; } = 3;
-    public int LootIntervalMs { get; set; } = 280;
+    public int LootPressCount { get; set; } = 5;
+    public int LootDropDelayMs { get; set; } = 650;
+    public int LootIntervalMs { get; set; } = 380;
 
     // 5-20 Radius Circle Roaming
     public bool CircleRoamEnabled { get; set; } = true;
@@ -35,7 +36,7 @@ public sealed class SimpleActionConfig
 
     // Vision & Target List Filtering
     public bool ReadMonsterHpAndName { get; set; } = true;
-    public int StuckTimeoutSeconds { get; set; } = 8;
+    public int StuckTimeoutSeconds { get; set; } = 15;
 
     // Recovery & Buffs (HP/MP % threshold when HUD bar detected, or interval fallback)
     public bool AutoHpPotionEnabled { get; set; }
@@ -238,15 +239,18 @@ public sealed class SimpleActionRunner : IDisposable
     private async Task EngageTargetUntilDeadAsync(HudVisionSnapshot initialHud, CancellationToken ct)
     {
         string targetLabel = string.IsNullOrWhiteSpace(initialHud.MonsterName) ? "Monster" : initialHud.MonsterName;
-        CurrentPhase = $"Attacking {targetLabel}";
-        Log?.Invoke($"Engaging {targetLabel} (HP {initialHud.MonsterHpPercent:F0}%)");
+        CurrentPhase = $"Locked: {targetLabel}";
+        Log?.Invoke($"Locked onto {targetLabel} (HP {initialHud.MonsterHpPercent:F0}%) — fighting until dead.");
 
         float lastHp = initialHud.MonsterHpPercent;
         DateTime lastHpDropUtc = DateTime.UtcNow;
         bool killed = false;
+        int consecutiveZeroReads = 0;
+        const int RequiredDeathConfirmReads = 3;
 
         while (!ct.IsCancellationRequested && _input.HasValidWindow)
         {
+            // Never press TargetKey while locked onto an active target — only Attack + Skills
             if (Config.AutoAttackEnabled && _input.SendKey(Config.AttackKey))
                 ActionsSent++;
 
@@ -264,27 +268,38 @@ public sealed class SimpleActionRunner : IDisposable
                 }
             }
 
-            await Task.Delay(Math.Clamp(Config.AttackIntervalMs, 200, 3000), ct).ConfigureAwait(false);
+            await Task.Delay(Math.Clamp(Config.AttackIntervalMs, 250, 3000), ct).ConfigureAwait(false);
 
-            // Fast HP-bar poll (no OCR needed mid-fight)
+            // Poll monster HP bar (fast, no OCR needed while locked)
             var hud = await _vision.ReadHudAsync(_input.TargetWindowHandle, readMonsterName: false).ConfigureAwait(false);
-            LastHud = hud with { MonsterName = targetLabel };
+            LastHud = hud with { MonsterName = hud.HasTarget ? targetLabel : string.Empty };
             HandleSupportActions(hud);
 
             if (!hud.HasTarget || hud.MonsterHpPercent <= 0.5f)
             {
-                killed = true;
-                break;
+                consecutiveZeroReads++;
+                // Confirm death across multiple consecutive frames so a 1-frame HUD flicker never drops target lock
+                if (consecutiveZeroReads >= RequiredDeathConfirmReads)
+                {
+                    killed = true;
+                    break;
+                }
+
+                await Task.Delay(220, ct).ConfigureAwait(false);
+                continue;
             }
 
-            if (hud.MonsterHpPercent < lastHp - 1f)
+            // Target is still alive — reset death debounce counter
+            consecutiveZeroReads = 0;
+
+            if (hud.MonsterHpPercent < lastHp - 0.5f)
             {
                 lastHp = hud.MonsterHpPercent;
                 lastHpDropUtc = DateTime.UtcNow;
             }
-            else if ((DateTime.UtcNow - lastHpDropUtc).TotalSeconds >= Math.Max(4, Config.StuckTimeoutSeconds))
+            else if ((DateTime.UtcNow - lastHpDropUtc).TotalSeconds >= Math.Max(8, Config.StuckTimeoutSeconds))
             {
-                Log?.Invoke($"Target {targetLabel} HP unchanged for {Config.StuckTimeoutSeconds}s — repositioning.");
+                Log?.Invoke($"Target {targetLabel} HP stuck at {hud.MonsterHpPercent:F0}% for {Config.StuckTimeoutSeconds}s — disengaging.");
                 break;
             }
         }
@@ -292,18 +307,35 @@ public sealed class SimpleActionRunner : IDisposable
         if (killed)
         {
             KillsCount++;
-            Log?.Invoke($"Defeated {targetLabel}! (Total kills: {KillsCount})");
-            if (Config.AutoLootEnabled)
-            {
-                CurrentPhase = "Looting";
-                int presses = Math.Clamp(Config.LootPressCount, 1, 8);
-                for (int i = 0; i < presses && !ct.IsCancellationRequested; i++)
-                {
-                    if (_input.SendKey(Config.LootKey)) ActionsSent++;
-                    await Task.Delay(Math.Clamp(Config.LootIntervalMs, 150, 1500), ct).ConfigureAwait(false);
-                }
-            }
+            Log?.Invoke($"Killed {targetLabel}! (Kills: {KillsCount})");
+            await PerformPostKillLootSweepAsync(ct).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// Waits for monster death animation / ground drops to spawn, then performs an uninterrupted
+    /// loot sweep before allowing the bot to target the next monster.
+    /// </summary>
+    private async Task PerformPostKillLootSweepAsync(CancellationToken ct)
+    {
+        if (!Config.AutoLootEnabled) return;
+
+        CurrentPhase = "Looting Ground";
+        Log?.Invoke($"Waiting {Config.LootDropDelayMs}ms for drops, then looting ({Config.LootPressCount}x {Config.LootKey})...");
+
+        // Wait for item drops to finish spawning onto the ground
+        await Task.Delay(Math.Clamp(Config.LootDropDelayMs, 250, 2000), ct).ConfigureAwait(false);
+
+        int presses = Math.Clamp(Config.LootPressCount, 1, 10);
+        int interval = Math.Clamp(Config.LootIntervalMs, 200, 1500);
+        for (int i = 0; i < presses && !ct.IsCancellationRequested && _input.HasValidWindow; i++)
+        {
+            if (_input.SendKey(Config.LootKey)) ActionsSent++;
+            await Task.Delay(interval, ct).ConfigureAwait(false);
+        }
+
+        // Brief settle delay before scanning for the next target
+        await Task.Delay(350, ct).ConfigureAwait(false);
     }
 
     private async Task PerformCircleRoamStepAsync(CancellationToken ct)

@@ -352,7 +352,7 @@ public sealed class MainForm : Form
 
         (_chkTarget, _cmbTargetKey, _numTargetMs) = AddActionRow(flCombat, "Live Monster HP", true, "Tab", 1200, 200, 15000, "ms");
         (_chkAttack, _cmbAttackKey, _numAttackMs) = AddActionRow(flCombat, "Attack Key", true, "F1", 600, 150, 5000, "ms");
-        (_chkLoot, _cmbLootKey, _numLootCount) = AddActionRow(flCombat, "Loot on Kill", true, "Space", 3, 1, 8, "x");
+        (_chkLoot, _cmbLootKey, _numLootCount) = AddActionRow(flCombat, "Loot on Kill", true, "Space", 5, 1, 10, "x");
 
         var lblWhitelistNote = new Label
         {
