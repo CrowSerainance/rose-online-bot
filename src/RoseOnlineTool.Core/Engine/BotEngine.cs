@@ -212,6 +212,13 @@ public sealed class BotEngine : IDisposable
                 }
                 LastPlayerState = player;
 
+                if (!player.HasSaneStats)
+                {
+                    Log?.Invoke($"Memory offsets do not match this client build (raw HP={player.Hp}/{player.MaxHp}). Use Universal Hotkey Mode or update Data/offsets.json in Advanced Tools.");
+                    Stop();
+                    break;
+                }
+
                 if (player.Hp <= 0)
                 {
                     SetState(BotStateKind.Standby);

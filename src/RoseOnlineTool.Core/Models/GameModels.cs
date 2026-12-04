@@ -82,6 +82,15 @@ public sealed class PlayerState
     public float HpPercent => MaxHp > 0 ? (Hp / (float)MaxHp) * 100f : 0f;
     public float MpPercent => MaxMp > 0 ? (Mp / (float)MaxMp) * 100f : 0f;
 
+    /// <summary>
+    /// Detects shifted/outdated memory struct offsets (e.g. negative or astronomical HP/MP values).
+    /// </summary>
+    public bool HasSaneStats =>
+        MaxHp is > 0 and < 10_000_000 &&
+        Hp is >= 0 and <= 10_000_000 &&
+        MaxMp is >= 0 and < 10_000_000 &&
+        Mp is >= 0 and <= 10_000_000;
+
     public float DistanceTo(Vector3 other) => Vector3.Distance(Position, other);
     public float Distance2DTo(float x, float y) => Vector2.Distance(new Vector2(Position.X, Position.Y), new Vector2(x, y));
 }

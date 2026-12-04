@@ -4,7 +4,6 @@ using RoseOnlineTool.Core.Actions;
 using RoseOnlineTool.Core.Data;
 using RoseOnlineTool.Core.Engine;
 using RoseOnlineTool.Core.Engine.Navigation;
-using RoseOnlineTool.Core.Memory;
 using RoseOnlineTool.Core.Models;
 using RoseOnlineTool.Core.Offsets;
 using RoseOnlineTool.Core.Web;
@@ -17,62 +16,70 @@ public sealed class MainForm : Form
     private readonly OffsetConfig _offsets;
     private readonly GameDatabase _database;
     private readonly GameSession _session;
-    private readonly BotEngine _engine;
+    private readonly BotEngine _memoryEngine;
+    private readonly WindowInputBackend _inputBackend;
+    private readonly SimpleActionRunner _actionRunner;
     private readonly RemoteControlServer _webServer;
     private readonly WaypointRecorder _recorder = new();
     private readonly System.Windows.Forms.Timer _uiTimer;
+    private AdvancedWindow? _advancedWindow;
 
-    // Process & Diagnostics controls
+    // Connection & Primary Controls
     private ComboBox _cmbProcesses = null!;
-    private DataGridView _gridSignatures = null!;
-    private Label _lblTelemetry = null!;
-    private Button _btnStartBot = null!;
-    private Button _btnStopBot = null!;
-    private Button _btnTogglePipe = null!;
-    private Button _btnToggleWeb = null!;
-    private TextBox _txtLog = null!;
+    private Button _btnStart = null!;
+    private Button _btnStop = null!;
+    private Label _lblStatusBanner = null!;
+    private TextBox _txtActivity = null!;
 
-    // Combat controls
-    private ComboBox _cmbHuntMode = null!;
+    // Simple Action Dashboard Controls
+    private CheckBox _chkTarget = null!;
+    private ComboBox _cmbTargetKey = null!;
+    private NumericUpDown _numTargetMs = null!;
+
+    private CheckBox _chkAttack = null!;
+    private ComboBox _cmbAttackKey = null!;
+    private NumericUpDown _numAttackMs = null!;
+
+    private CheckBox _chkLoot = null!;
+    private ComboBox _cmbLootKey = null!;
+    private NumericUpDown _numLootMs = null!;
+
+    private readonly CheckBox[] _chkSkill = new CheckBox[4];
+    private readonly ComboBox[] _cmbSkillKey = new ComboBox[4];
+    private readonly NumericUpDown[] _numSkillCd = new NumericUpDown[4];
+
+    private CheckBox _chkHpPot = null!;
+    private ComboBox _cmbHpKey = null!;
+    private NumericUpDown _numHpSec = null!;
+
+    private CheckBox _chkMpPot = null!;
+    private ComboBox _cmbMpKey = null!;
+    private NumericUpDown _numMpSec = null!;
+
+    private CheckBox _chkBuff = null!;
+    private ComboBox _cmbBuffKey = null!;
+    private NumericUpDown _numBuffSec = null!;
+
+    // Catalog & Party Controls
     private TextBox _txtMonsterSearch = null!;
     private ListBox _lstMonsterCatalog = null!;
     private ListBox _lstMonsterWhitelist = null!;
     private TextBox _txtSkillSearch = null!;
     private ListBox _lstSkillCatalog = null!;
-    private ListBox _lstSkillRotation = null!;
-    private ComboBox _cmbSkillRole = null!;
-    private NumericUpDown _numSkillSlot = null!;
-    private NumericUpDown _numSkillCooldown = null!;
-    private NumericUpDown _numRadius = null!;
-    private NumericUpDown _numRestHp = null!;
-    private CheckBox _chkAutoRest = null!;
-    private CheckBox _chkNormalAttack = null!;
-
-    // Loot & Catalog controls
-    private CheckedListBox _chkLootCategories = null!;
-    private ComboBox _cmbItemCategory = null!;
-    private TextBox _txtItemSearch = null!;
-    private ListBox _lstItemCatalog = null!;
-    private CheckBox _chkAutoLoot = null!;
-
-    // Navigation & Party controls
     private ListBox _lstWaypoints = null!;
     private TextBox _txtFollowPlayer = null!;
     private CheckBox _chkFollow = null!;
     private TextBox _txtHealPlayer = null!;
     private ListBox _lstHealPlayers = null!;
 
-    // Packet & Shop controls
-    private DataGridView _gridShops = null!;
-
     public MainForm()
     {
-        Text = "Rose Online Tool — Consolidated Suite (WineBotRose + RoseOnlineBot)";
-        Size = new Size(1180, 760);
-        MinimumSize = new Size(980, 640);
+        Text = "Rose Online Tool";
+        Size = new Size(1020, 680);
+        MinimumSize = new Size(920, 600);
         StartPosition = FormStartPosition.CenterScreen;
-        BackColor = Color.FromArgb(24, 27, 36);
-        ForeColor = Color.FromArgb(232, 236, 245);
+        BackColor = Color.FromArgb(22, 25, 34);
+        ForeColor = Color.FromArgb(234, 238, 246);
         Font = new Font("Segoe UI", 9.5f);
 
         var appAsm = typeof(MainForm).Assembly;
@@ -82,21 +89,23 @@ public sealed class MainForm : Form
         _offsets = OffsetConfig.LoadOrEmbedded(Path.Combine(_dataDir, "offsets.json"), appAsm);
         _database = GameDatabase.LoadFromDirectory(_dataDir, appAsm);
         _session = new GameSession(_offsets, _database);
-        _engine = new BotEngine(_session, new BotProfile());
-        _webServer = new RemoteControlServer(_engine, 2458);
+        _memoryEngine = new BotEngine(_session, new BotProfile());
+        _inputBackend = new WindowInputBackend();
+        _actionRunner = new SimpleActionRunner(_inputBackend);
+        _webServer = new RemoteControlServer(_memoryEngine, 2458);
 
-        _session.Log += AppendLog;
-        _engine.Log += AppendLog;
-        _webServer.Log += AppendLog;
+        _session.Log += LogMessage;
+        _memoryEngine.Log += LogMessage;
+        _inputBackend.Log += LogMessage;
+        _actionRunner.Log += LogMessage;
+        _webServer.Log += LogMessage;
 
         BuildLayout();
         RefreshProcessList();
         PopulateMonsterCatalog("");
         PopulateSkillCatalog("");
-        PopulateItemCatalog();
 
-        AppendLog($"Loaded {_database.TotalLoadedRecords:N0} catalog records from {_dataDir}");
-        AppendLog($"Loaded {_offsets.Signatures.Count} consolidated AOB signatures (WineBotRose + RoseOnlineBot).");
+        LogMessage($"Ready — {_database.TotalLoadedRecords:N0} game records loaded. Select trose.exe and click Connect.");
 
         _uiTimer = new System.Windows.Forms.Timer { Interval = 500 };
         _uiTimer.Tick += OnUiTick;
@@ -111,41 +120,6 @@ public sealed class MainForm : Form
         return Directory.Exists(parent) ? parent : local;
     }
 
-    private void BuildLayout()
-    {
-        var split = new SplitContainer
-        {
-            Dock = DockStyle.Fill,
-            Orientation = Orientation.Horizontal,
-            SplitterDistance = 540,
-            BackColor = Color.FromArgb(34, 38, 50)
-        };
-
-        var tabs = new TabControl { Dock = DockStyle.Fill };
-        tabs.TabPages.Add(BuildProcessTab());
-        tabs.TabPages.Add(BuildCombatTab());
-        tabs.TabPages.Add(BuildLootTab());
-        tabs.TabPages.Add(BuildNavigationTab());
-        tabs.TabPages.Add(BuildShopTab());
-
-        _txtLog = new TextBox
-        {
-            Dock = DockStyle.Fill,
-            Multiline = true,
-            ReadOnly = true,
-            ScrollBars = ScrollBars.Vertical,
-            BackColor = Color.FromArgb(16, 18, 24),
-            ForeColor = Color.FromArgb(160, 225, 175),
-            Font = new Font("Consolas", 9f),
-            BorderStyle = BorderStyle.None
-        };
-
-        split.Panel1.Controls.Add(tabs);
-        split.Panel2.Controls.Add(_txtLog);
-        Controls.Add(split);
-        Controls.Add(BuildBrandHeader());
-    }
-
     private void LoadEmbeddedWindowIcon(System.Reflection.Assembly asm)
     {
         try
@@ -156,20 +130,50 @@ public sealed class MainForm : Form
         catch { }
     }
 
+    private void BuildLayout()
+    {
+        var mainContainer = new Panel { Dock = DockStyle.Fill };
+
+        var tabs = new TabControl { Dock = DockStyle.Fill };
+        tabs.TabPages.Add(BuildDashboardTab());
+        tabs.TabPages.Add(BuildCatalogTab());
+        tabs.TabPages.Add(BuildPartyWaypointsTab());
+
+        _txtActivity = new TextBox
+        {
+            Dock = DockStyle.Bottom,
+            Height = 105,
+            Multiline = true,
+            ReadOnly = true,
+            ScrollBars = ScrollBars.Vertical,
+            BackColor = Color.FromArgb(15, 17, 23),
+            ForeColor = Color.FromArgb(165, 225, 180),
+            Font = new Font("Consolas", 9f),
+            BorderStyle = BorderStyle.FixedSingle
+        };
+
+        mainContainer.Controls.Add(tabs);
+        mainContainer.Controls.Add(_txtActivity);
+
+        Controls.Add(mainContainer);
+        Controls.Add(BuildControlStrip());
+        Controls.Add(BuildBrandHeader());
+    }
+
     private Panel BuildBrandHeader()
     {
         var header = new Panel
         {
             Dock = DockStyle.Top,
             Height = 56,
-            BackColor = Color.FromArgb(17, 20, 28),
-            Padding = new Padding(10, 6, 12, 6)
+            BackColor = Color.FromArgb(16, 19, 27),
+            Padding = new Padding(12, 6, 12, 6)
         };
 
         var pic = new PictureBox
         {
             Dock = DockStyle.Left,
-            Width = 90,
+            Width = 86,
             SizeMode = PictureBoxSizeMode.Zoom,
             BackColor = Color.Transparent
         };
@@ -183,13 +187,17 @@ public sealed class MainForm : Form
         var title = new Label
         {
             Dock = DockStyle.Left,
-            AutoSize = false,
-            Width = 420,
-            Text = "  ROSE ONLINE TOOL  •  Consolidated Suite v1.0",
+            Width = 340,
+            Text = "  ROSE ONLINE TOOL",
             TextAlign = ContentAlignment.MiddleLeft,
-            Font = new Font("Segoe UI Semibold", 12f),
-            ForeColor = Color.FromArgb(235, 242, 255)
+            Font = new Font("Segoe UI Semibold", 13f),
+            ForeColor = Color.FromArgb(238, 244, 255)
         };
+
+        var btnAdvanced = CreateButton("Advanced / Technical...", (_, _) => OpenAdvancedWindow(), Color.FromArgb(52, 60, 82));
+        btnAdvanced.Dock = DockStyle.Right;
+        btnAdvanced.Width = 175;
+        btnAdvanced.Height = 36;
 
         bool isAdmin = new System.Security.Principal.WindowsPrincipal(
             System.Security.Principal.WindowsIdentity.GetCurrent())
@@ -198,441 +206,395 @@ public sealed class MainForm : Form
         var badge = new Label
         {
             Dock = DockStyle.Right,
-            Width = 210,
-            Text = isAdmin ? "● Administrator Mode" : "○ Standard User (Run as Admin to attach)",
+            Width = 160,
+            Text = isAdmin ? "● Administrator   " : "○ Standard User   ",
             TextAlign = ContentAlignment.MiddleRight,
-            Font = new Font("Segoe UI", 8.5f),
-            ForeColor = isAdmin ? Color.FromArgb(90, 220, 130) : Color.FromArgb(240, 185, 85)
+            Font = new Font("Segoe UI", 8.8f),
+            ForeColor = isAdmin ? Color.FromArgb(95, 220, 135) : Color.FromArgb(240, 185, 85)
         };
 
         header.Controls.Add(title);
         header.Controls.Add(pic);
         header.Controls.Add(badge);
+        header.Controls.Add(btnAdvanced);
         return header;
     }
 
-    private TabPage BuildProcessTab()
+    private Panel BuildControlStrip()
     {
-        var page = CreateDarkTab("Process & Diagnostics");
-
-        var topBar = new FlowLayoutPanel
+        var strip = new Panel
         {
             Dock = DockStyle.Top,
-            Height = 46,
-            Padding = new Padding(8),
-            BackColor = Color.FromArgb(30, 34, 46)
+            Height = 82,
+            BackColor = Color.FromArgb(28, 32, 44),
+            Padding = new Padding(12, 8, 12, 6)
         };
 
-        _cmbProcesses = new ComboBox { Width = 240, DropDownStyle = ComboBoxStyle.DropDownList };
+        var row = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            Height = 40,
+            WrapContents = false
+        };
+
+        _cmbProcesses = new ComboBox { Width = 250, DropDownStyle = ComboBoxStyle.DropDownList, Margin = new Padding(0, 4, 6, 0) };
         var btnRefresh = CreateButton("Refresh", (_, _) => RefreshProcessList());
-        var btnAttach = CreateButton("Attach & Scan", (_, _) => AttachSelectedProcess(), Color.FromArgb(46, 134, 222));
-        var btnInject = CreateButton("Inject DLL...", (_, _) => InjectCustomDll());
-        var btnNoClip = CreateButton("Enable NoClip", (_, _) => _session.EnableNoClip());
-        _btnTogglePipe = CreateButton("Start Packet Pipe", (_, _) => TogglePacketPipe());
-        _btnToggleWeb = CreateButton("Start Web UI (:2458)", (_, _) => ToggleWebServer());
-        _btnStartBot = CreateButton("Start Bot", (_, _) => StartBot(), Color.FromArgb(46, 160, 67));
-        _btnStopBot = CreateButton("Stop Bot", (_, _) => StopBot(), Color.FromArgb(218, 54, 51));
-        _btnStopBot.Enabled = false;
+        var btnConnect = CreateButton("Connect to Game", (_, _) => ConnectSelectedProcess(), Color.FromArgb(46, 134, 222));
 
-        topBar.Controls.AddRange(new Control[]
-        {
-            _cmbProcesses, btnRefresh, btnAttach, btnInject, btnNoClip,
-            _btnTogglePipe, _btnToggleWeb, _btnStartBot, _btnStopBot
-        });
+        _btnStart = CreateButton("Start Bot", (_, _) => StartSimpleBot(), Color.FromArgb(46, 160, 67));
+        _btnStart.Width = 110;
+        _btnStop = CreateButton("Stop Bot", (_, _) => StopSimpleBot(), Color.FromArgb(218, 54, 51));
+        _btnStop.Width = 100;
+        _btnStop.Enabled = false;
 
-        _lblTelemetry = new Label
+        var btnSave = CreateButton("Save Setup", (_, _) => SaveSetup());
+        var btnLoad = CreateButton("Load Setup", (_, _) => LoadSetup());
+
+        row.Controls.AddRange(new Control[] { _cmbProcesses, btnRefresh, btnConnect, _btnStart, _btnStop, btnSave, btnLoad });
+
+        _lblStatusBanner = new Label
         {
-            Dock = DockStyle.Top,
-            Height = 36,
-            Text = "Status: Detached | State: Standby | HP: -/- | MP: -/- | Pos: (0, 0, 0) | Anim: Stand",
+            Dock = DockStyle.Bottom,
+            Height = 24,
+            Text = "Disconnected — Launch Rose Online (trose.exe) and click Connect to Game.",
             TextAlign = ContentAlignment.MiddleLeft,
-            Padding = new Padding(10, 0, 0, 0),
-            BackColor = Color.FromArgb(20, 23, 30),
-            ForeColor = Color.FromArgb(130, 200, 255)
+            ForeColor = Color.FromArgb(165, 185, 215),
+            Font = new Font("Segoe UI", 9f)
         };
 
-        _gridSignatures = new DataGridView
+        strip.Controls.Add(row);
+        strip.Controls.Add(_lblStatusBanner);
+        return strip;
+    }
+
+    private TabPage BuildDashboardTab()
+    {
+        var page = CreateDarkTab("Quick Actions");
+
+        var grid = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            ReadOnly = true,
-            AllowUserToAddRows = false,
-            AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
-            BackgroundColor = Color.FromArgb(22, 25, 34),
-            ForeColor = Color.Black,
-            RowHeadersVisible = false
+            ColumnCount = 3,
+            RowCount = 2,
+            Padding = new Padding(10)
         };
-        _gridSignatures.Columns.Add("Name", "Signature");
-        _gridSignatures.Columns.Add("Source", "Origin");
-        _gridSignatures.Columns.Add("Kind", "Resolution");
-        _gridSignatures.Columns.Add("Status", "Found");
-        _gridSignatures.Columns.Add("Rva", "Resolved RVA");
-        _gridSignatures.Columns.Add("Addr", "Address");
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33f));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33f));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33f));
+        grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
 
-        foreach (var sig in _offsets.Signatures)
-            _gridSignatures.Rows.Add(sig.Name, sig.Source, sig.Kind.ToString(), "Pending", "-", "-");
+        // Card 1: Combat & Looting
+        var cardCombat = CreateCard("1. Combat & Auto-Loot");
+        var flCombat = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(8) };
 
-        page.Controls.Add(_gridSignatures);
-        page.Controls.Add(_lblTelemetry);
-        page.Controls.Add(topBar);
+        (_chkTarget, _cmbTargetKey, _numTargetMs) = AddActionRow(flCombat, "Auto-Target", true, "Tab", 2500, 200, 30000, "ms");
+        (_chkAttack, _cmbAttackKey, _numAttackMs) = AddActionRow(flCombat, "Auto-Attack", true, "F1", 600, 150, 10000, "ms");
+        (_chkLoot, _cmbLootKey, _numLootMs) = AddActionRow(flCombat, "Auto-Loot", true, "Space", 1200, 200, 15000, "ms");
+        cardCombat.Controls.Add(flCombat);
+
+        // Card 2: Skill Rotation
+        var cardSkills = CreateCard("2. Skill Rotation (Hotkeys)");
+        var flSkills = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(8) };
+        string[] defaultKeys = { "F2", "F3", "F4", "F5" };
+        int[] defaultCds = { 4, 8, 12, 20 };
+        for (int i = 0; i < 4; i++)
+        {
+            (_chkSkill[i], _cmbSkillKey[i], _numSkillCd[i]) = AddActionRow(flSkills, $"Skill {i + 1}", i == 0, defaultKeys[i], defaultCds[i], 1, 300, "sec");
+        }
+        cardSkills.Controls.Add(flSkills);
+
+        // Card 3: Potions & Buffs
+        var cardSupport = CreateCard("3. Potions & Auto-Buff");
+        var flSupport = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(8) };
+        (_chkHpPot, _cmbHpKey, _numHpSec) = AddActionRow(flSupport, "HP Potion", false, "F9", 15, 1, 600, "sec");
+        (_chkMpPot, _cmbMpKey, _numMpSec) = AddActionRow(flSupport, "MP Potion", false, "F10", 20, 1, 600, "sec");
+        (_chkBuff, _cmbBuffKey, _numBuffSec) = AddActionRow(flSupport, "Auto-Buff", false, "F8", 120, 5, 1800, "sec");
+        cardSupport.Controls.Add(flSupport);
+
+        // Bottom Test Strip
+        var testBar = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = Color.FromArgb(26, 30, 40),
+            Padding = new Padding(8, 6, 8, 6)
+        };
+        testBar.Controls.Add(new Label { Text = "Quick Test:", AutoSize = true, Margin = new Padding(4, 7, 8, 0), ForeColor = Color.FromArgb(165, 180, 205) });
+        testBar.Controls.Add(CreateButton("Send Target", (_, _) => TestKey(_cmbTargetKey.Text, "Target")));
+        testBar.Controls.Add(CreateButton("Send Attack", (_, _) => TestKey(_cmbAttackKey.Text, "Attack")));
+        testBar.Controls.Add(CreateButton("Send Skill 1", (_, _) => TestKey(_cmbSkillKey[0].Text, "Skill 1")));
+        testBar.Controls.Add(CreateButton("Send Loot", (_, _) => TestKey(_cmbLootKey.Text, "Loot")));
+        testBar.Controls.Add(CreateButton("Send Sit (Insert)", (_, _) => TestKey("Insert", "Sit/Stand")));
+
+        grid.Controls.Add(cardCombat, 0, 0);
+        grid.Controls.Add(cardSkills, 1, 0);
+        grid.Controls.Add(cardSupport, 2, 0);
+        grid.Controls.Add(testBar, 0, 1);
+        grid.SetColumnSpan(testBar, 3);
+
+        page.Controls.Add(grid);
         return page;
     }
 
-    private TabPage BuildCombatTab()
+    private TabPage BuildCatalogTab()
     {
-        var page = CreateDarkTab("Combat & Skills");
-
-        var settingsBar = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            Height = 46,
-            Padding = new Padding(8),
-            BackColor = Color.FromArgb(30, 34, 46)
-        };
-
-        _cmbHuntMode = new ComboBox { Width = 140, DropDownStyle = ComboBoxStyle.DropDownList };
-        _cmbHuntMode.Items.AddRange(Enum.GetNames<HuntMode>());
-        _cmbHuntMode.SelectedIndex = 0;
-
-        _chkNormalAttack = new CheckBox { Text = "Normal Attack", Checked = true, AutoSize = true, Margin = new Padding(8, 6, 8, 0) };
-        _chkAutoRest = new CheckBox { Text = "Auto-Rest < HP%", Checked = true, AutoSize = true, Margin = new Padding(8, 6, 4, 0) };
-        _numRestHp = new NumericUpDown { Minimum = 10, Maximum = 95, Value = 50, Width = 55 };
-        _numRadius = new NumericUpDown { Minimum = 200, Maximum = 10000, Increment = 100, Value = 1500, Width = 75 };
-        var btnSetCenter = CreateButton("Set Center = Pos", (_, _) =>
-        {
-            var p = _session.ReadPlayerState();
-            if (p != null)
-            {
-                _engine.Profile.HuntingCenterX = p.Position.X;
-                _engine.Profile.HuntingCenterY = p.Position.Y;
-                AppendLog($"Hunting center set to ({p.Position.X:F1}, {p.Position.Y:F1})");
-            }
-        });
-        var btnSaveProfile = CreateButton("Save Profile", (_, _) => SaveProfile());
-        var btnLoadProfile = CreateButton("Load Profile", (_, _) => LoadProfile());
-
-        settingsBar.Controls.AddRange(new Control[]
-        {
-            new Label { Text = "Mode:", AutoSize = true, Margin = new Padding(4, 7, 4, 0) },
-            _cmbHuntMode, _chkNormalAttack, _chkAutoRest, _numRestHp,
-            new Label { Text = "Radius:", AutoSize = true, Margin = new Padding(8, 7, 4, 0) },
-            _numRadius, btnSetCenter, btnSaveProfile, btnLoadProfile
-        });
-
-        var table = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 2, Padding = new Padding(8) };
-        for (int i = 0; i < 4; i++) table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
-        table.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
+        var page = CreateDarkTab("Monsters & Skills");
+        var table = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 2, Padding = new Padding(10) };
+        for (int i = 0; i < 3; i++) table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33f));
+        table.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
         table.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
-        _txtMonsterSearch = new TextBox { Dock = DockStyle.Fill, PlaceholderText = "Search monsters (MonsterList.json)..." };
+        _txtMonsterSearch = new TextBox { Dock = DockStyle.Fill, PlaceholderText = "Search monsters..." };
         _txtMonsterSearch.TextChanged += (_, _) => PopulateMonsterCatalog(_txtMonsterSearch.Text);
         _lstMonsterCatalog = CreateDarkListBox();
         _lstMonsterWhitelist = CreateDarkListBox();
 
         _lstMonsterCatalog.DoubleClick += (_, _) =>
         {
-            if (_lstMonsterCatalog.SelectedItem is CatalogEntry m && _engine.Profile.MonsterWhitelistIds.Add(m.ID))
+            if (_lstMonsterCatalog.SelectedItem is CatalogEntry m && _memoryEngine.Profile.MonsterWhitelistIds.Add(m.ID))
                 _lstMonsterWhitelist.Items.Add(m);
         };
         _lstMonsterWhitelist.DoubleClick += (_, _) =>
         {
             if (_lstMonsterWhitelist.SelectedItem is CatalogEntry m)
             {
-                _engine.Profile.MonsterWhitelistIds.Remove(m.ID);
+                _memoryEngine.Profile.MonsterWhitelistIds.Remove(m.ID);
                 _lstMonsterWhitelist.Items.Remove(m);
             }
         };
 
-        _txtSkillSearch = new TextBox { Dock = DockStyle.Fill, PlaceholderText = "Search skills (SkillList.json)..." };
+        _txtSkillSearch = new TextBox { Dock = DockStyle.Fill, PlaceholderText = "Search skills..." };
         _txtSkillSearch.TextChanged += (_, _) => PopulateSkillCatalog(_txtSkillSearch.Text);
         _lstSkillCatalog = CreateDarkListBox();
-        _lstSkillRotation = CreateDarkListBox();
-
-        var skillAddBar = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
-        _cmbSkillRole = new ComboBox { Width = 92, DropDownStyle = ComboBoxStyle.DropDownList };
-        _cmbSkillRole.Items.AddRange(Enum.GetNames<SkillRole>());
-        _cmbSkillRole.SelectedIndex = 0;
-        _numSkillSlot = new NumericUpDown { Minimum = 0, Maximum = 999, Value = 1, Width = 52 };
-        _numSkillCooldown = new NumericUpDown { Minimum = 200, Maximum = 60000, Increment = 500, Value = 3000, Width = 66 };
-        var btnAddSkill = CreateButton("+", (_, _) => AddSelectedSkill());
-        skillAddBar.Controls.AddRange(new Control[] { _cmbSkillRole, _numSkillSlot, _numSkillCooldown, btnAddSkill });
-
-        _lstSkillRotation.DoubleClick += (_, _) =>
-        {
-            int idx = _lstSkillRotation.SelectedIndex;
-            if (idx >= 0 && idx < _engine.Profile.Skills.Count)
-            {
-                _engine.Profile.Skills.RemoveAt(idx);
-                _lstSkillRotation.Items.RemoveAt(idx);
-            }
-        };
 
         table.Controls.Add(_txtMonsterSearch, 0, 0);
-        table.Controls.Add(new Label { Text = "Target Whitelist (dbl-click to remove)", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft }, 1, 0);
+        table.Controls.Add(new Label { Text = "Target List (double-click to add/remove)", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft }, 1, 0);
         table.Controls.Add(_txtSkillSearch, 2, 0);
-        table.Controls.Add(skillAddBar, 3, 0);
-
         table.Controls.Add(_lstMonsterCatalog, 0, 1);
         table.Controls.Add(_lstMonsterWhitelist, 1, 1);
         table.Controls.Add(_lstSkillCatalog, 2, 1);
-        table.Controls.Add(_lstSkillRotation, 3, 1);
 
         page.Controls.Add(table);
-        page.Controls.Add(settingsBar);
         return page;
     }
 
-    private TabPage BuildLootTab()
+    private TabPage BuildPartyWaypointsTab()
     {
-        var page = CreateDarkTab("Loot & Item Catalog");
+        var page = CreateDarkTab("Party & Waypoints");
 
-        var top = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 44, Padding = new Padding(8), BackColor = Color.FromArgb(30, 34, 46) };
-        _chkAutoLoot = new CheckBox { Text = "Enable Auto-Loot", Checked = true, AutoSize = true, Margin = new Padding(4, 6, 12, 0) };
-        _cmbItemCategory = new ComboBox { Width = 140, DropDownStyle = ComboBoxStyle.DropDownList };
-        foreach (var cat in _database.ItemsByCategory.Keys) _cmbItemCategory.Items.Add(cat);
-        if (_cmbItemCategory.Items.Count > 0) _cmbItemCategory.SelectedIndex = 0;
-        _cmbItemCategory.SelectedIndexChanged += (_, _) => PopulateItemCatalog();
+        var top = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 44, Padding = new Padding(8), BackColor = Color.FromArgb(28, 32, 44) };
+        top.Controls.Add(CreateButton("Record Waypoints", (_, _) => { _recorder.Start(); LogMessage("Waypoint recording started."); }));
+        top.Controls.Add(CreateButton("Stop Recording", (_, _) => { _recorder.Stop(); SyncWaypoints(); LogMessage($"Saved {_recorder.Waypoints.Count} waypoints."); }));
+        top.Controls.Add(CreateButton("Save Waypoints", (_, _) => SaveWaypoints()));
+        top.Controls.Add(CreateButton("Load Waypoints", (_, _) => LoadWaypoints()));
 
-        _txtItemSearch = new TextBox { Width = 240, PlaceholderText = "Search items..." };
-        _txtItemSearch.TextChanged += (_, _) => PopulateItemCatalog();
-
-        var btnLoadStb = CreateButton("Parse LIST_USEITEM.STB...", (_, _) => LoadStbFile());
-        top.Controls.AddRange(new Control[] { _chkAutoLoot, _cmbItemCategory, _txtItemSearch, btnLoadStb });
-
-        var split = new SplitContainer { Dock = DockStyle.Fill, SplitterDistance = 260 };
-        _chkLootCategories = new CheckedListBox
-        {
-            Dock = DockStyle.Fill,
-            BackColor = Color.FromArgb(18, 21, 29),
-            ForeColor = Color.White,
-            CheckOnClick = true
-        };
-        foreach (ItemCategory cat in Enum.GetValues<ItemCategory>())
-        {
-            if (cat == ItemCategory.Unknown) continue;
-            _chkLootCategories.Items.Add(cat, _engine.Profile.QuickLootCategories.Contains(cat));
-        }
-
-        _lstItemCatalog = CreateDarkListBox();
-        split.Panel1.Controls.Add(_chkLootCategories);
-        split.Panel2.Controls.Add(_lstItemCatalog);
-
-        page.Controls.Add(split);
-        page.Controls.Add(top);
-        return page;
-    }
-
-    private TabPage BuildNavigationTab()
-    {
-        var page = CreateDarkTab("Navigation & Party");
-
-        var top = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 44, Padding = new Padding(8), BackColor = Color.FromArgb(30, 34, 46) };
-        var btnRecStart = CreateButton("Record Waypoints", (_, _) => { _recorder.Start(); AppendLog("Waypoint recording started."); });
-        var btnRecStop = CreateButton("Stop Recording", (_, _) => { _recorder.Stop(); SyncWaypointsToProfile(); AppendLog($"Stopped recording ({_recorder.Waypoints.Count} pts)."); });
-        var btnSaveWp = CreateButton("Save Waypoints", (_, _) => SaveWaypoints());
-        var btnLoadWp = CreateButton("Load Waypoints", (_, _) => LoadWaypoints());
-
-        _chkFollow = new CheckBox { Text = "Follow:", AutoSize = true, Margin = new Padding(12, 6, 4, 0) };
+        _chkFollow = new CheckBox { Text = "Follow:", AutoSize = true, Margin = new Padding(12, 7, 4, 0) };
         _txtFollowPlayer = new TextBox { Width = 140, PlaceholderText = "Leader name" };
-        top.Controls.AddRange(new Control[] { btnRecStart, btnRecStop, btnSaveWp, btnLoadWp, _chkFollow, _txtFollowPlayer });
+        top.Controls.Add(_chkFollow);
+        top.Controls.Add(_txtFollowPlayer);
 
-        var split = new SplitContainer { Dock = DockStyle.Fill, SplitterDistance = 540 };
+        var split = new SplitContainer { Dock = DockStyle.Fill, SplitterDistance = 480 };
         _lstWaypoints = CreateDarkListBox();
 
         var healPanel = new Panel { Dock = DockStyle.Fill, Padding = new Padding(8) };
         var healBar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 38 };
         _txtHealPlayer = new TextBox { Width = 180, PlaceholderText = "Party member to heal" };
-        var btnAddHeal = CreateButton("Add Healer Target", (_, _) =>
+        healBar.Controls.Add(_txtHealPlayer);
+        healBar.Controls.Add(CreateButton("Add Ally", (_, _) =>
         {
-            var name = _txtHealPlayer.Text.Trim();
-            if (!string.IsNullOrEmpty(name) && !_engine.Profile.PlayersToHeal.Contains(name, StringComparer.OrdinalIgnoreCase))
+            string name = _txtHealPlayer.Text.Trim();
+            if (!string.IsNullOrEmpty(name) && !_memoryEngine.Profile.PlayersToHeal.Contains(name, StringComparer.OrdinalIgnoreCase))
             {
-                _engine.Profile.PlayersToHeal.Add(name);
+                _memoryEngine.Profile.PlayersToHeal.Add(name);
                 _lstHealPlayers.Items.Add(name);
                 _txtHealPlayer.Clear();
             }
-        });
-        healBar.Controls.AddRange(new Control[] { _txtHealPlayer, btnAddHeal });
+        }));
         _lstHealPlayers = CreateDarkListBox();
         healPanel.Controls.Add(_lstHealPlayers);
         healPanel.Controls.Add(healBar);
 
         split.Panel1.Controls.Add(_lstWaypoints);
         split.Panel2.Controls.Add(healPanel);
+
         page.Controls.Add(split);
         page.Controls.Add(top);
         return page;
     }
 
-    private TabPage BuildShopTab()
+    private (CheckBox chk, ComboBox keyBox, NumericUpDown num) AddActionRow(
+        FlowLayoutPanel parent, string label, bool enabled, string defaultKey, int defaultVal, int min, int max, string unit)
     {
-        var page = CreateDarkTab("Shop Scanner (0x7C4)");
+        var row = new FlowLayoutPanel { Width = 285, Height = 34, WrapContents = false, Margin = new Padding(0, 4, 0, 4) };
+        var chk = new CheckBox { Text = label, Checked = enabled, Width = 104, Margin = new Padding(0, 5, 4, 0) };
+        var cmb = new ComboBox { Width = 68, DropDownStyle = ComboBoxStyle.DropDownList };
+        cmb.Items.AddRange(WindowInputBackend.CommonKeys);
+        cmb.SelectedItem = defaultKey;
+        if (cmb.SelectedIndex < 0) cmb.SelectedIndex = 0;
 
-        var top = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 44, Padding = new Padding(8), BackColor = Color.FromArgb(30, 34, 46) };
-        var btnExport = CreateButton("Export CSV...", (_, _) => ExportShopsCsv());
-        top.Controls.Add(btnExport);
+        var num = new NumericUpDown { Minimum = min, Maximum = max, Value = defaultVal, Width = 64 };
+        var lblUnit = new Label { Text = unit, AutoSize = true, Margin = new Padding(3, 6, 0, 0), ForeColor = Color.FromArgb(160, 175, 200) };
 
-        _gridShops = new DataGridView
+        row.Controls.AddRange(new Control[] { chk, cmb, num, lblUnit });
+        parent.Controls.Add(row);
+        return (chk, cmb, num);
+    }
+
+    private void OpenAdvancedWindow()
+    {
+        if (_advancedWindow == null || _advancedWindow.IsDisposed)
         {
-            Dock = DockStyle.Fill,
-            ReadOnly = true,
-            AllowUserToAddRows = false,
-            AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
-            BackgroundColor = Color.FromArgb(22, 25, 34),
-            ForeColor = Color.Black,
-            RowHeadersVisible = false
-        };
-        _gridShops.Columns.Add("Time", "Observed");
-        _gridShops.Columns.Add("Mode", "Type");
-        _gridShops.Columns.Add("ItemId", "Item ID");
-        _gridShops.Columns.Add("Name", "Name");
-        _gridShops.Columns.Add("Price", "Price (Zulie)");
-        _gridShops.Columns.Add("Pos", "Shop Coords");
-
-        page.Controls.Add(_gridShops);
-        page.Controls.Add(top);
-        return page;
+            _advancedWindow = new AdvancedWindow(
+                _session, _memoryEngine, _webServer, _database, _dataDir,
+                () => (_cmbProcesses.SelectedItem as ProcessItem)?.Process,
+                Icon);
+        }
+        _advancedWindow.Show();
+        _advancedWindow.BringToFront();
     }
 
     private void RefreshProcessList()
     {
         _cmbProcesses.Items.Clear();
-        var procs = Process.GetProcessesByName(_offsets.ProcessName);
-        foreach (var p in procs)
+        foreach (var p in Process.GetProcessesByName(_offsets.ProcessName))
             _cmbProcesses.Items.Add(new ProcessItem(p));
 
         if (_cmbProcesses.Items.Count > 0)
             _cmbProcesses.SelectedIndex = 0;
     }
 
-    private void AttachSelectedProcess()
+    private void ConnectSelectedProcess()
     {
         if (_cmbProcesses.SelectedItem is not ProcessItem item)
         {
-            AppendLog($"No '{_offsets.ProcessName}.exe' process found. Launch the game and click Refresh.");
+            LogMessage($"No '{_offsets.ProcessName}.exe' running. Start the game and click Refresh.");
             return;
         }
+
+        _inputBackend.BindToProcess(item.Process);
 
         try
         {
-            var results = _session.Attach(item.Process);
-            _gridSignatures.Rows.Clear();
-            foreach (var r in results)
-            {
-                _gridSignatures.Rows.Add(
-                    r.Name,
-                    r.Source,
-                    r.Kind.ToString(),
-                    r.Found ? "YES" : "NO",
-                    r.Found ? $"0x{r.ResolvedRva:X}" : "-",
-                    r.Found ? $"0x{r.ResolvedAddress.ToInt64():X}" : "-");
-            }
+            var sigResults = _session.Attach(item.Process);
+            _advancedWindow?.UpdateSignatures(sigResults);
         }
         catch (Exception ex)
         {
-            AppendLog($"Attach failed: {ex.Message}");
+            LogMessage($"Memory attach note: {ex.Message} (Universal Hotkey Mode still works!)");
+        }
+
+        UpdateStatusBanner();
+    }
+
+    private void StartSimpleBot()
+    {
+        SyncSimpleConfigFromUi();
+        if (_actionRunner.Start())
+        {
+            _btnStart.Enabled = false;
+            _btnStop.Enabled = true;
+            UpdateStatusBanner();
         }
     }
 
-    private void InjectCustomDll()
+    private void StopSimpleBot()
     {
-        if (_cmbProcesses.SelectedItem is not ProcessItem item)
+        _actionRunner.Stop();
+        _btnStart.Enabled = true;
+        _btnStop.Enabled = false;
+        UpdateStatusBanner();
+    }
+
+    private void SyncSimpleConfigFromUi()
+    {
+        var c = _actionRunner.Config;
+        c.AutoTargetEnabled = _chkTarget.Checked;
+        c.TargetKey = _cmbTargetKey.Text;
+        c.TargetIntervalMs = (int)_numTargetMs.Value;
+
+        c.AutoAttackEnabled = _chkAttack.Checked;
+        c.AttackKey = _cmbAttackKey.Text;
+        c.AttackIntervalMs = (int)_numAttackMs.Value;
+
+        c.AutoLootEnabled = _chkLoot.Checked;
+        c.LootKey = _cmbLootKey.Text;
+        c.LootIntervalMs = (int)_numLootMs.Value;
+
+        c.AutoHpPotionEnabled = _chkHpPot.Checked;
+        c.HpPotionKey = _cmbHpKey.Text;
+        c.HpPotionIntervalSec = (int)_numHpSec.Value;
+
+        c.AutoMpPotionEnabled = _chkMpPot.Checked;
+        c.MpPotionKey = _cmbMpKey.Text;
+        c.MpPotionIntervalSec = (int)_numMpSec.Value;
+
+        c.AutoBuffEnabled = _chkBuff.Checked;
+        c.BuffKey = _cmbBuffKey.Text;
+        c.BuffIntervalSec = (int)_numBuffSec.Value;
+
+        for (int i = 0; i < 4; i++)
         {
-            AppendLog("Select a target process first.");
+            c.SkillSlots[i].Enabled = _chkSkill[i].Checked;
+            c.SkillSlots[i].Key = _cmbSkillKey[i].Text;
+            c.SkillSlots[i].CooldownSeconds = (int)_numSkillCd[i].Value;
+        }
+    }
+
+    private void ApplySimpleConfigToUi(SimpleActionConfig c)
+    {
+        _chkTarget.Checked = c.AutoTargetEnabled; _cmbTargetKey.SelectedItem = c.TargetKey; _numTargetMs.Value = Math.Clamp(c.TargetIntervalMs, 200, 30000);
+        _chkAttack.Checked = c.AutoAttackEnabled; _cmbAttackKey.SelectedItem = c.AttackKey; _numAttackMs.Value = Math.Clamp(c.AttackIntervalMs, 150, 10000);
+        _chkLoot.Checked = c.AutoLootEnabled; _cmbLootKey.SelectedItem = c.LootKey; _numLootMs.Value = Math.Clamp(c.LootIntervalMs, 200, 15000);
+        _chkHpPot.Checked = c.AutoHpPotionEnabled; _cmbHpKey.SelectedItem = c.HpPotionKey; _numHpSec.Value = Math.Clamp(c.HpPotionIntervalSec, 1, 600);
+        _chkMpPot.Checked = c.AutoMpPotionEnabled; _cmbMpKey.SelectedItem = c.MpPotionKey; _numMpSec.Value = Math.Clamp(c.MpPotionIntervalSec, 1, 600);
+        _chkBuff.Checked = c.AutoBuffEnabled; _cmbBuffKey.SelectedItem = c.BuffKey; _numBuffSec.Value = Math.Clamp(c.BuffIntervalSec, 5, 1800);
+
+        for (int i = 0; i < Math.Min(4, c.SkillSlots.Count); i++)
+        {
+            _chkSkill[i].Checked = c.SkillSlots[i].Enabled;
+            _cmbSkillKey[i].SelectedItem = c.SkillSlots[i].Key;
+            _numSkillCd[i].Value = Math.Clamp(c.SkillSlots[i].CooldownSeconds, 1, 300);
+        }
+    }
+
+    private void TestKey(string key, string actionName)
+    {
+        if (!_inputBackend.HasValidWindow)
+        {
+            LogMessage("Connect to a running trose.exe window first.");
             return;
         }
-        using var dlg = new OpenFileDialog { Filter = "DLL files (*.dll)|*.dll" };
+        bool ok = _inputBackend.SendKey(key);
+        LogMessage(ok ? $"Sent test {actionName} ({key}) to game window." : $"Failed to send {key}.");
+    }
+
+    private void SaveSetup()
+    {
+        SyncSimpleConfigFromUi();
+        using var dlg = new SaveFileDialog { Filter = "JSON Setup (*.json)|*.json", FileName = "rose-setup.json" };
         if (dlg.ShowDialog() == DialogResult.OK)
         {
-            DllInjector.InjectDll(item.Process, dlg.FileName, out string msg);
-            AppendLog(msg);
+            File.WriteAllText(dlg.FileName, JsonSerializer.Serialize(_actionRunner.Config, new JsonSerializerOptions { WriteIndented = true }));
+            LogMessage($"Saved setup to {Path.GetFileName(dlg.FileName)}");
         }
     }
 
-    private void TogglePacketPipe()
+    private void LoadSetup()
     {
-        if (_session.PacketBridge.IsRunning)
-        {
-            _session.PacketBridge.Stop();
-            _btnTogglePipe.Text = "Start Packet Pipe";
-        }
-        else
-        {
-            _session.PacketBridge.Start();
-            _btnTogglePipe.Text = "Stop Packet Pipe";
-        }
-    }
-
-    private void ToggleWebServer()
-    {
-        if (_webServer.IsRunning)
-        {
-            _webServer.Stop();
-            _btnToggleWeb.Text = "Start Web UI (:2458)";
-        }
-        else
-        {
-            _webServer.Start();
-            _btnToggleWeb.Text = "Stop Web UI (:2458)";
-        }
-    }
-
-    private void StartBot()
-    {
-        SyncProfileFromUi();
-        _engine.Start();
-        _btnStartBot.Enabled = false;
-        _btnStopBot.Enabled = true;
-    }
-
-    private void StopBot()
-    {
-        _engine.Stop();
-        _btnStartBot.Enabled = true;
-        _btnStopBot.Enabled = false;
-    }
-
-    private void SyncProfileFromUi()
-    {
-        var p = _engine.Profile;
-        if (Enum.TryParse<HuntMode>(_cmbHuntMode.SelectedItem?.ToString(), out var mode))
-            p.HuntMode = mode;
-        p.UseNormalAttack = _chkNormalAttack.Checked;
-        p.AutoRestEnabled = _chkAutoRest.Checked;
-        p.RestBelowHpPercent = (float)_numRestHp.Value;
-        p.HuntingRadius = (float)_numRadius.Value;
-        p.AutoLootEnabled = _chkAutoLoot.Checked;
-        p.FollowEnabled = _chkFollow.Checked;
-        p.FollowPlayerName = _txtFollowPlayer.Text.Trim();
-
-        p.QuickLootCategories.Clear();
-        foreach (var item in _chkLootCategories.CheckedItems)
-        {
-            if (item is ItemCategory cat) p.QuickLootCategories.Add(cat);
-        }
-    }
-
-    private void AddSelectedSkill()
-    {
-        if (_lstSkillCatalog.SelectedItem is not CatalogEntry entry) return;
-        Enum.TryParse<SkillRole>(_cmbSkillRole.SelectedItem?.ToString(), out var role);
-        var cfg = new SkillConfig
-        {
-            SkillId = entry.ID,
-            Name = entry.BestName,
-            Role = role,
-            Slot = (short)_numSkillSlot.Value,
-            CooldownMs = (int)_numSkillCooldown.Value
-        };
-        _engine.Profile.Skills.Add(cfg);
-        _lstSkillRotation.Items.Add($"[{cfg.Role}] Slot {cfg.Slot}: {cfg.Name} ({cfg.CooldownMs}ms)");
+        using var dlg = new OpenFileDialog { Filter = "JSON Setup (*.json)|*.json" };
+        if (dlg.ShowDialog() != DialogResult.OK) return;
+        var loaded = JsonSerializer.Deserialize<SimpleActionConfig>(File.ReadAllText(dlg.FileName));
+        if (loaded == null) return;
+        _actionRunner.Config = loaded;
+        ApplySimpleConfigToUi(loaded);
+        LogMessage($"Loaded setup from {Path.GetFileName(dlg.FileName)}");
     }
 
     private void PopulateMonsterCatalog(string query)
     {
         _lstMonsterCatalog.BeginUpdate();
         _lstMonsterCatalog.Items.Clear();
-        foreach (var m in _database.SearchMonsters(query, 250))
-            _lstMonsterCatalog.Items.Add(m);
+        foreach (var m in _database.SearchMonsters(query, 250)) _lstMonsterCatalog.Items.Add(m);
         _lstMonsterCatalog.EndUpdate();
     }
 
@@ -640,55 +602,15 @@ public sealed class MainForm : Form
     {
         _lstSkillCatalog.BeginUpdate();
         _lstSkillCatalog.Items.Clear();
-        foreach (var s in _database.SearchSkills(query, 250))
-            _lstSkillCatalog.Items.Add(s);
+        foreach (var s in _database.SearchSkills(query, 250)) _lstSkillCatalog.Items.Add(s);
         _lstSkillCatalog.EndUpdate();
     }
 
-    private void PopulateItemCatalog()
+    private void SyncWaypoints()
     {
-        if (_cmbItemCategory.SelectedItem is not ItemCategory cat) return;
-        _lstItemCatalog.BeginUpdate();
-        _lstItemCatalog.Items.Clear();
-        foreach (var item in _database.SearchItems(cat, _txtItemSearch.Text, 300))
-            _lstItemCatalog.Items.Add(item);
-        _lstItemCatalog.EndUpdate();
-    }
-
-    private void LoadStbFile()
-    {
-        using var dlg = new OpenFileDialog { Filter = "Rose Online STB (*.stb)|*.stb" };
-        if (dlg.ShowDialog() != DialogResult.OK) return;
-        var items = StbReader.ReadUsableRecoveryItems(dlg.FileName);
-        AppendLog($"Parsed {items.Count} recovery items from {Path.GetFileName(dlg.FileName)}.");
-    }
-
-    private void SaveProfile()
-    {
-        SyncProfileFromUi();
-        using var dlg = new SaveFileDialog { Filter = "JSON Profile (*.json)|*.json", FileName = "profile.json" };
-        if (dlg.ShowDialog() == DialogResult.OK)
-        {
-            File.WriteAllText(dlg.FileName, JsonSerializer.Serialize(_engine.Profile, new JsonSerializerOptions { WriteIndented = true }));
-            AppendLog($"Saved profile to {dlg.FileName}");
-        }
-    }
-
-    private void LoadProfile()
-    {
-        using var dlg = new OpenFileDialog { Filter = "JSON Profile (*.json)|*.json" };
-        if (dlg.ShowDialog() != DialogResult.OK) return;
-        var loaded = JsonSerializer.Deserialize<BotProfile>(File.ReadAllText(dlg.FileName));
-        if (loaded == null) return;
-        _engine.UpdateProfile(loaded);
-        AppendLog($"Loaded profile '{loaded.ProfileName}' ({loaded.Skills.Count} skills, {loaded.MonsterWhitelistIds.Count} whitelisted mobs).");
-    }
-
-    private void SyncWaypointsToProfile()
-    {
-        _engine.Profile.Waypoints = _recorder.Waypoints.ToList();
+        _memoryEngine.Profile.Waypoints = _recorder.Waypoints.ToList();
         _lstWaypoints.Items.Clear();
-        foreach (var wp in _engine.Profile.Waypoints) _lstWaypoints.Items.Add(wp);
+        foreach (var wp in _memoryEngine.Profile.Waypoints) _lstWaypoints.Items.Add(wp);
     }
 
     private void SaveWaypoints()
@@ -696,8 +618,8 @@ public sealed class MainForm : Form
         using var dlg = new SaveFileDialog { Filter = "JSON Waypoints (*.json)|*.json", FileName = "waypoints.json" };
         if (dlg.ShowDialog() == DialogResult.OK)
         {
-            WaypointRecorder.SaveToFile(_engine.Profile.Waypoints, dlg.FileName);
-            AppendLog($"Saved {_engine.Profile.Waypoints.Count} waypoints.");
+            WaypointRecorder.SaveToFile(_memoryEngine.Profile.Waypoints, dlg.FileName);
+            LogMessage($"Saved {_memoryEngine.Profile.Waypoints.Count} waypoints.");
         }
     }
 
@@ -705,77 +627,89 @@ public sealed class MainForm : Form
     {
         using var dlg = new OpenFileDialog { Filter = "JSON Waypoints (*.json)|*.json" };
         if (dlg.ShowDialog() != DialogResult.OK) return;
-        _engine.Profile.Waypoints = WaypointRecorder.LoadFromFile(dlg.FileName);
+        _memoryEngine.Profile.Waypoints = WaypointRecorder.LoadFromFile(dlg.FileName);
         _lstWaypoints.Items.Clear();
-        foreach (var wp in _engine.Profile.Waypoints) _lstWaypoints.Items.Add(wp);
-        AppendLog($"Loaded {_engine.Profile.Waypoints.Count} waypoints.");
+        foreach (var wp in _memoryEngine.Profile.Waypoints) _lstWaypoints.Items.Add(wp);
+        LogMessage($"Loaded {_memoryEngine.Profile.Waypoints.Count} waypoints.");
     }
 
-    private void ExportShopsCsv()
+    private void UpdateStatusBanner()
     {
-        using var dlg = new SaveFileDialog { Filter = "CSV (*.csv)|*.csv", FileName = "shop_prices.csv" };
-        if (dlg.ShowDialog() != DialogResult.OK) return;
-        var lines = new List<string> { "ObservedUtc,Mode,ItemId,ItemName,Price,ShopX,ShopY" };
-        foreach (var s in _session.ShopPrices)
-            lines.Add($"{s.ObservedAtUtc:O},{s.Mode},{s.ItemId},\"{s.ItemName.Replace("\"", "\"\"")}\",{s.Price},{s.ShopX},{s.ShopY}");
-        File.WriteAllLines(dlg.FileName, lines);
-        AppendLog($"Exported {_session.ShopPrices.Count} shop prices to {dlg.FileName}");
+        if (!_inputBackend.HasValidWindow)
+        {
+            _lblStatusBanner.ForeColor = Color.FromArgb(165, 185, 215);
+            _lblStatusBanner.Text = "Disconnected — Launch Rose Online (trose.exe) and click Connect to Game.";
+            return;
+        }
+
+        if (_actionRunner.IsRunning)
+        {
+            var elapsed = DateTime.UtcNow - _actionRunner.StartedAtUtc;
+            _lblStatusBanner.ForeColor = Color.FromArgb(95, 225, 135);
+            _lblStatusBanner.Text = $"● RUNNING (Universal Hotkey Mode)  |  Window: \"{_inputBackend.WindowTitle}\"  |  Actions Sent: {_actionRunner.ActionsSent:N0}  |  Uptime: {elapsed:hh\\:mm\\:ss}";
+        }
+        else
+        {
+            _lblStatusBanner.ForeColor = Color.FromArgb(120, 195, 255);
+            _lblStatusBanner.Text = $"● Connected to \"{_inputBackend.WindowTitle}\"  |  Ready — Configure keys below and click Start Bot.";
+        }
     }
 
     private void OnUiTick(object? sender, EventArgs e)
     {
-        if (_session.IsAttached)
+        UpdateStatusBanner();
+
+        if (_session.IsAttached && (_advancedWindow is { Visible: true } || _recorder.IsRecording))
         {
             var p = _session.ReadPlayerState();
-            if (p != null)
-            {
-                _lblTelemetry.Text =
-                    $"PID {_session.AttachedProcess?.Id} | State: {_engine.CurrentState} | {p.Name} | " +
-                    $"HP: {p.Hp}/{p.MaxHp} ({p.HpPercent:F0}%) | MP: {p.Mp}/{p.MaxMp} | " +
-                    $"Pos: ({p.Position.X:F0}, {p.Position.Y:F0}, {p.Position.Z:F0}) | Anim: {p.Animation}";
-
-                if (_recorder.IsRecording && _recorder.TryRecord(p.Position))
-                    _lstWaypoints.Items.Add(_recorder.Waypoints[^1]);
-            }
-        }
-
-        if (_session.ShopPrices.Count > _gridShops.Rows.Count)
-        {
-            _gridShops.Rows.Clear();
-            foreach (var s in _session.ShopPrices)
-                _gridShops.Rows.Add(s.ObservedAtUtc.ToLocalTime().ToString("HH:mm:ss"), s.Mode, s.ItemId, s.ItemName, s.Price.ToString("N0"), $"{s.ShopX:F0},{s.ShopY:F0}");
+            _advancedWindow?.UpdateLiveTelemetry(p);
+            if (p != null && _recorder.IsRecording && _recorder.TryRecord(p.Position))
+                _lstWaypoints.Items.Add(_recorder.Waypoints[^1]);
         }
     }
 
-    private void AppendLog(string message)
+    private void LogMessage(string message)
     {
+        string line = $"[{DateTime.Now:HH:mm:ss}] {message}";
         if (InvokeRequired)
         {
-            BeginInvoke(() => AppendLog(message));
+            BeginInvoke(() => LogMessage(message));
             return;
         }
-        _txtLog.AppendText($"[{DateTime.Now:HH:mm:ss}] {message}{Environment.NewLine}");
+        _txtActivity.AppendText(line + Environment.NewLine);
+        _advancedWindow?.AppendDebugLog(line);
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         _uiTimer.Stop();
+        _actionRunner.Dispose();
         _webServer.Dispose();
-        _engine.Dispose();
+        _memoryEngine.Dispose();
         _session.Dispose();
         base.OnFormClosing(e);
     }
 
     private static TabPage CreateDarkTab(string title) => new(title)
     {
-        BackColor = Color.FromArgb(24, 27, 36),
-        ForeColor = Color.FromArgb(232, 236, 245)
+        BackColor = Color.FromArgb(22, 25, 34),
+        ForeColor = Color.FromArgb(234, 238, 246)
+    };
+
+    private static GroupBox CreateCard(string title) => new()
+    {
+        Text = title,
+        Dock = DockStyle.Fill,
+        ForeColor = Color.FromArgb(145, 200, 255),
+        BackColor = Color.FromArgb(26, 30, 41),
+        Font = new Font("Segoe UI Semibold", 9.5f),
+        Padding = new Padding(6)
     };
 
     private static ListBox CreateDarkListBox() => new()
     {
         Dock = DockStyle.Fill,
-        BackColor = Color.FromArgb(18, 21, 29),
+        BackColor = Color.FromArgb(16, 19, 26),
         ForeColor = Color.FromArgb(228, 232, 240),
         BorderStyle = BorderStyle.FixedSingle
     };
@@ -787,9 +721,9 @@ public sealed class MainForm : Form
             Text = text,
             AutoSize = true,
             FlatStyle = FlatStyle.Flat,
-            BackColor = bg ?? Color.FromArgb(45, 51, 68),
+            BackColor = bg ?? Color.FromArgb(46, 52, 70),
             ForeColor = Color.White,
-            Padding = new Padding(6, 2, 6, 2),
+            Padding = new Padding(8, 3, 8, 3),
             Margin = new Padding(4, 2, 4, 2)
         };
         btn.FlatAppearance.BorderSize = 0;
