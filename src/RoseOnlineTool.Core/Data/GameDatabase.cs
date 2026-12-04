@@ -27,43 +27,62 @@ public sealed class GameDatabase
     public string DataDirectory { get; private set; } = string.Empty;
     public int TotalLoadedRecords => Monsters.Count + Skills.Count + ItemsByCategory.Values.Sum(d => d.Count);
 
-    public static GameDatabase LoadFromDirectory(string dataDirectory)
+    public static GameDatabase LoadFromDirectory(string dataDirectory, System.Reflection.Assembly? resourceAssembly = null)
     {
-        var db = new GameDatabase { DataDirectory = dataDirectory };
-        if (!Directory.Exists(dataDirectory))
-            return db;
+        var db = new GameDatabase { DataDirectory = Directory.Exists(dataDirectory) ? dataDirectory : "(embedded)" };
 
-        LoadInto(Path.Combine(dataDirectory, "MonsterList.json"), db.Monsters);
-        LoadInto(Path.Combine(dataDirectory, "SkillList.json"), db.Skills);
+        LoadInto(dataDirectory, "MonsterList.json", db.Monsters, resourceAssembly);
+        LoadInto(dataDirectory, "SkillList.json", db.Skills, resourceAssembly);
 
-        db.LoadCategory(ItemCategory.Usable, "UseItemList.json");
-        db.LoadCategory(ItemCategory.Weapon, "WeaponItemList.json");
-        db.LoadCategory(ItemCategory.ChestArmor, "BodyItemList.json");
-        db.LoadCategory(ItemCategory.Hat, "HeadItemList.json");
-        db.LoadCategory(ItemCategory.Gloves, "ArmItemList.json");
-        db.LoadCategory(ItemCategory.Shoes, "FootItemList.json");
-        db.LoadCategory(ItemCategory.Shield, "ShieldItemList.json");
-        db.LoadCategory(ItemCategory.Accessory, "AccesoriesItemList.json");
-        db.LoadCategory(ItemCategory.Gem, "GemItemList.json");
-        db.LoadCategory(ItemCategory.Material, "MaterialItemList.json");
-        db.LoadCategory(ItemCategory.SpecialMaterial, "MaterialItemList.json");
-        db.LoadCategory(ItemCategory.CartOrMount, "MountItemList.json");
+        db.LoadCategory(dataDirectory, ItemCategory.Usable, "UseItemList.json", resourceAssembly);
+        db.LoadCategory(dataDirectory, ItemCategory.Weapon, "WeaponItemList.json", resourceAssembly);
+        db.LoadCategory(dataDirectory, ItemCategory.ChestArmor, "BodyItemList.json", resourceAssembly);
+        db.LoadCategory(dataDirectory, ItemCategory.Hat, "HeadItemList.json", resourceAssembly);
+        db.LoadCategory(dataDirectory, ItemCategory.Gloves, "ArmItemList.json", resourceAssembly);
+        db.LoadCategory(dataDirectory, ItemCategory.Shoes, "FootItemList.json", resourceAssembly);
+        db.LoadCategory(dataDirectory, ItemCategory.Shield, "ShieldItemList.json", resourceAssembly);
+        db.LoadCategory(dataDirectory, ItemCategory.Accessory, "AccesoriesItemList.json", resourceAssembly);
+        db.LoadCategory(dataDirectory, ItemCategory.Gem, "GemItemList.json", resourceAssembly);
+        db.LoadCategory(dataDirectory, ItemCategory.Material, "MaterialItemList.json", resourceAssembly);
+        db.LoadCategory(dataDirectory, ItemCategory.SpecialMaterial, "MaterialItemList.json", resourceAssembly);
+        db.LoadCategory(dataDirectory, ItemCategory.CartOrMount, "MountItemList.json", resourceAssembly);
 
         return db;
     }
 
-    private void LoadCategory(ItemCategory category, string fileName)
+    private void LoadCategory(string dataDirectory, ItemCategory category, string fileName, System.Reflection.Assembly? resourceAssembly)
     {
         var map = new Dictionary<int, CatalogEntry>();
-        LoadInto(Path.Combine(DataDirectory, fileName), map);
+        LoadInto(dataDirectory, fileName, map, resourceAssembly);
         ItemsByCategory[category] = map;
     }
 
-    private static void LoadInto(string filePath, Dictionary<int, CatalogEntry> target)
+    private static void LoadInto(string dataDirectory, string fileName, Dictionary<int, CatalogEntry> target, System.Reflection.Assembly? resourceAssembly)
     {
-        if (!File.Exists(filePath)) return;
+        string? json = null;
+        string diskPath = Path.Combine(dataDirectory, fileName);
+        if (File.Exists(diskPath))
+        {
+            json = File.ReadAllText(diskPath);
+        }
+        else if (resourceAssembly != null)
+        {
+            var resName = resourceAssembly.GetManifestResourceNames()
+                .FirstOrDefault(n => n.EndsWith("." + fileName, StringComparison.OrdinalIgnoreCase) ||
+                                     n.Equals(fileName, StringComparison.OrdinalIgnoreCase));
+            if (resName != null)
+            {
+                using var stream = resourceAssembly.GetManifestResourceStream(resName);
+                if (stream != null)
+                {
+                    using var reader = new StreamReader(stream);
+                    json = reader.ReadToEnd();
+                }
+            }
+        }
 
-        var json = File.ReadAllText(filePath);
+        if (string.IsNullOrWhiteSpace(json)) return;
+
         var entries = JsonSerializer.Deserialize<List<CatalogEntry>>(json, new JsonSerializerOptions
         {
             PropertyNameCaseInsensitive = true

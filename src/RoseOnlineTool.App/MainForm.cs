@@ -75,9 +75,12 @@ public sealed class MainForm : Form
         ForeColor = Color.FromArgb(232, 236, 245);
         Font = new Font("Segoe UI", 9.5f);
 
+        var appAsm = typeof(MainForm).Assembly;
+        LoadEmbeddedWindowIcon(appAsm);
+
         _dataDir = ResolveDataDirectory();
-        _offsets = OffsetConfig.Load(Path.Combine(_dataDir, "offsets.json"));
-        _database = GameDatabase.LoadFromDirectory(_dataDir);
+        _offsets = OffsetConfig.LoadOrEmbedded(Path.Combine(_dataDir, "offsets.json"), appAsm);
+        _database = GameDatabase.LoadFromDirectory(_dataDir, appAsm);
         _session = new GameSession(_offsets, _database);
         _engine = new BotEngine(_session, new BotProfile());
         _webServer = new RemoteControlServer(_engine, 2458);
@@ -140,6 +143,72 @@ public sealed class MainForm : Form
         split.Panel1.Controls.Add(tabs);
         split.Panel2.Controls.Add(_txtLog);
         Controls.Add(split);
+        Controls.Add(BuildBrandHeader());
+    }
+
+    private void LoadEmbeddedWindowIcon(System.Reflection.Assembly asm)
+    {
+        try
+        {
+            using var s = asm.GetManifestResourceStream("RoseOnlineTool.Assets.rose-online.ico");
+            if (s != null) Icon = new Icon(s);
+        }
+        catch { }
+    }
+
+    private Panel BuildBrandHeader()
+    {
+        var header = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = 56,
+            BackColor = Color.FromArgb(17, 20, 28),
+            Padding = new Padding(10, 6, 12, 6)
+        };
+
+        var pic = new PictureBox
+        {
+            Dock = DockStyle.Left,
+            Width = 90,
+            SizeMode = PictureBoxSizeMode.Zoom,
+            BackColor = Color.Transparent
+        };
+        try
+        {
+            using var s = typeof(MainForm).Assembly.GetManifestResourceStream("RoseOnlineTool.Assets.rose-online-logo.png");
+            if (s != null) pic.Image = Image.FromStream(s);
+        }
+        catch { }
+
+        var title = new Label
+        {
+            Dock = DockStyle.Left,
+            AutoSize = false,
+            Width = 420,
+            Text = "  ROSE ONLINE TOOL  •  Consolidated Suite v1.0",
+            TextAlign = ContentAlignment.MiddleLeft,
+            Font = new Font("Segoe UI Semibold", 12f),
+            ForeColor = Color.FromArgb(235, 242, 255)
+        };
+
+        bool isAdmin = new System.Security.Principal.WindowsPrincipal(
+            System.Security.Principal.WindowsIdentity.GetCurrent())
+            .IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
+
+        var badge = new Label
+        {
+            Dock = DockStyle.Right,
+            Width = 210,
+            Text = isAdmin ? "● Administrator Mode" : "○ Standard User (Run as Admin to attach)",
+            TextAlign = ContentAlignment.MiddleRight,
+            Font = new Font("Segoe UI", 8.5f),
+            ForeColor = isAdmin ? Color.FromArgb(90, 220, 130) : Color.FromArgb(240, 185, 85)
+        };
+
+        header.Controls.Add(title);
+        header.Controls.Add(pic);
+        header.Controls.Add(badge);
+        return header;
     }
 
     private TabPage BuildProcessTab()

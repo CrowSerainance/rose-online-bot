@@ -57,11 +57,17 @@ J:\Rose Online\Rose Online Tool\
 
 ---
 
-## 4. Building & Running
+## 4. Running the Standalone `.exe` or Rebuilding
+
+### Option A — Download & Run Directly
+Download and run **[`dist/RoseOnlineTool.exe`](dist/RoseOnlineTool.exe)** (x64 Windows, requires [.NET 9 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/9.0)).
+- All **13 game JSON catalogs**, `offsets.json`, and Rose Online icon/logo assets are **embedded directly inside the single `.exe`** (no extra folders required).
+- To override offsets or catalogs without rebuilding, place a `Data/` folder next to `RoseOnlineTool.exe`.
+- Run as **Administrator** when attaching to `trose.exe`.
+
+### Option B — Rebuild the Single-File `.exe` from Source
 
 ```powershell
 cd "J:\Rose Online\Rose Online Tool"
-dotnet build RoseOnlineTool.sln -c Release
+.\build-exe.ps1
 ```
-
-Launch `src\RoseOnlineTool.App\bin\x64\Release\net9.0-windows\RoseOnlineTool.App.exe` (run as Administrator when attaching to `trose.exe`).

@@ -86,9 +86,35 @@ public sealed class OffsetConfig
             return new OffsetConfig();
 
         var json = File.ReadAllText(path);
-        return JsonSerializer.Deserialize<OffsetConfig>(json, new JsonSerializerOptions
+        return ParseJson(json);
+    }
+
+    public static OffsetConfig LoadOrEmbedded(string path, System.Reflection.Assembly? resourceAssembly = null)
+    {
+        if (File.Exists(path))
+            return Load(path);
+
+        if (resourceAssembly != null)
+        {
+            var resName = resourceAssembly.GetManifestResourceNames()
+                .FirstOrDefault(n => n.EndsWith("offsets.json", StringComparison.OrdinalIgnoreCase));
+            if (resName != null)
+            {
+                using var stream = resourceAssembly.GetManifestResourceStream(resName);
+                if (stream != null)
+                {
+                    using var reader = new StreamReader(stream);
+                    return ParseJson(reader.ReadToEnd());
+                }
+            }
+        }
+
+        return new OffsetConfig();
+    }
+
+    private static OffsetConfig ParseJson(string json) =>
+        JsonSerializer.Deserialize<OffsetConfig>(json, new JsonSerializerOptions
         {
             PropertyNameCaseInsensitive = true
         }) ?? new OffsetConfig();
-    }
 }
