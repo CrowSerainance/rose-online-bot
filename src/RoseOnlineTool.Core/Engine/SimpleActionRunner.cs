@@ -172,27 +172,27 @@ public sealed class SimpleActionRunner : IDisposable
 
                 var whitelist = _getTargetListNames();
 
-                // 2. Acquire target if none selected
-                if (!hud.HasTarget && Config.AutoTargetEnabled)
+                // 2. Scan for a monster using Live Monster HP key (only active when Attack Key is also enabled)
+                if (!hud.HasTarget && Config.AutoTargetEnabled && Config.AutoAttackEnabled)
                 {
-                    CurrentPhase = "Targeting";
+                    CurrentPhase = "Scanning Live HP";
                     if (_input.SendKey(Config.TargetKey)) ActionsSent++;
                     await Task.Delay(320, ct).ConfigureAwait(false);
                     hud = await PollHudOnceAsync().ConfigureAwait(false);
                 }
 
-                // 3. Validate target against Target List
-                if (hud.HasTarget)
+                // 3. Strictly gate Attack + Skills to monsters on the Target List (whitelist) with Live HP > 0%
+                if (hud.HasTarget && hud.MonsterHpPercent > 0f)
                 {
-                    bool allowed = !Config.ReadMonsterHpAndName ||
-                                   whitelist.Count == 0 ||
+                    bool allowed = whitelist.Count == 0 ||
                                    ScreenVisionReader.MatchesTargetList(hud.MonsterName, whitelist);
 
                     if (!allowed)
                     {
                         missedTargetCycles++;
-                        Log?.Invoke($"Skipped \"{hud.MonsterName}\" (not in Target List).");
-                        if (Config.AutoTargetEnabled && _input.SendKey(Config.TargetKey)) ActionsSent++;
+                        Log?.Invoke($"Skipped \"{(string.IsNullOrWhiteSpace(hud.MonsterName) ? "Unknown" : hud.MonsterName)}\" (not on Target List — Attack blocked).");
+                        if (Config.AutoTargetEnabled && Config.AutoAttackEnabled && _input.SendKey(Config.TargetKey))
+                            ActionsSent++;
                         await Task.Delay(250, ct).ConfigureAwait(false);
 
                         if (missedTargetCycles >= 3 && Config.CircleRoamEnabled)
@@ -204,7 +204,10 @@ public sealed class SimpleActionRunner : IDisposable
                     }
 
                     missedTargetCycles = 0;
-                    await EngageTargetUntilDeadAsync(hud, ct).ConfigureAwait(false);
+                    if (Config.AutoAttackEnabled)
+                        await EngageTargetUntilDeadAsync(hud, ct).ConfigureAwait(false);
+                    else
+                        await Task.Delay(350, ct).ConfigureAwait(false);
                 }
                 else
                 {

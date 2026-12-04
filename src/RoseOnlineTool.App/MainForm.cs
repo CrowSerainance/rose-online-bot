@@ -57,7 +57,6 @@ public sealed class MainForm : Form
     private CheckBox _chkCircleRoam = null!;
     private TrackBar _trkRoamRadius = null!;
     private Label _lblRoamRadiusVal = null!;
-    private CheckBox _chkVisionTargetFilter = null!;
 
     private readonly CheckBox[] _chkSkill = new CheckBox[4];
     private readonly ComboBox[] _cmbSkillKey = new ComboBox[4];
@@ -348,22 +347,22 @@ public sealed class MainForm : Form
         hudStrip.Controls.Add(filterBox, 2, 0);
 
         // Card 1: Combat, Auto-Loot & Circle Roam
-        var cardCombat = CreateCard("1. Hunt, Auto-Loot & Circle Roam");
+        var cardCombat = CreateCard("1. Live HP Hunt, Loot & Roam");
         var flCombat = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(8, 4, 8, 4) };
 
-        (_chkTarget, _cmbTargetKey, _numTargetMs) = AddActionRow(flCombat, "Target Key", true, "Tab", 1200, 200, 15000, "ms");
+        (_chkTarget, _cmbTargetKey, _numTargetMs) = AddActionRow(flCombat, "Live Monster HP", true, "Tab", 1200, 200, 15000, "ms");
         (_chkAttack, _cmbAttackKey, _numAttackMs) = AddActionRow(flCombat, "Attack Key", true, "F1", 600, 150, 5000, "ms");
         (_chkLoot, _cmbLootKey, _numLootCount) = AddActionRow(flCombat, "Loot on Kill", true, "Space", 3, 1, 8, "x");
 
-        _chkVisionTargetFilter = new CheckBox
+        var lblWhitelistNote = new Label
         {
-            Text = "Read Monster HP & Match Target List",
-            Checked = true,
+            Text = "● Live Monster HP + Attack only fire for Target List monsters",
             AutoSize = true,
-            ForeColor = Color.FromArgb(220, 232, 250),
+            ForeColor = Color.FromArgb(145, 210, 175),
+            Font = new Font("Segoe UI", 8.2f),
             Margin = new Padding(2, 6, 2, 2)
         };
-        flCombat.Controls.Add(_chkVisionTargetFilter);
+        flCombat.Controls.Add(lblWhitelistNote);
 
         var roamRow = new FlowLayoutPanel { Width = 300, Height = 36, WrapContents = false, Margin = new Padding(0, 4, 0, 0) };
         _chkCircleRoam = new CheckBox { Text = "Circle Roam", Checked = true, Width = 96, Margin = new Padding(2, 6, 4, 0) };
@@ -401,7 +400,7 @@ public sealed class MainForm : Form
             Padding = new Padding(8, 5, 8, 5)
         };
         testBar.Controls.Add(new Label { Text = "Quick Test:", AutoSize = true, Margin = new Padding(4, 7, 8, 0), ForeColor = Color.FromArgb(165, 180, 205) });
-        testBar.Controls.Add(CreateButton("Send Target", (_, _) => TestKey(_cmbTargetKey.Text, "Target")));
+        testBar.Controls.Add(CreateButton("Test Live HP Scan", (_, _) => TestKey(_cmbTargetKey.Text, "Live HP Scan")));
         testBar.Controls.Add(CreateButton("Send Attack", (_, _) => TestKey(_cmbAttackKey.Text, "Attack")));
         testBar.Controls.Add(CreateButton("Send Skill 1", (_, _) => TestKey(_cmbSkillKey[0].Text, "Skill 1")));
         testBar.Controls.Add(CreateButton("Send Loot", (_, _) => TestKey(_cmbLootKey.Text, "Loot")));
@@ -517,9 +516,9 @@ public sealed class MainForm : Form
     private (CheckBox chk, ComboBox keyBox, NumericUpDown num) AddActionRow(
         FlowLayoutPanel parent, string label, bool enabled, string defaultKey, int defaultVal, int min, int max, string unit)
     {
-        var row = new FlowLayoutPanel { Width = 300, Height = 32, WrapContents = false, Margin = new Padding(0, 3, 0, 3) };
-        var chk = new CheckBox { Text = label, Checked = enabled, Width = 104, Margin = new Padding(0, 5, 4, 0) };
-        var cmb = new ComboBox { Width = 68, DropDownStyle = ComboBoxStyle.DropDownList };
+        var row = new FlowLayoutPanel { Width = 316, Height = 32, WrapContents = false, Margin = new Padding(0, 3, 0, 3) };
+        var chk = new CheckBox { Text = label, Checked = enabled, Width = 118, Margin = new Padding(0, 5, 4, 0) };
+        var cmb = new ComboBox { Width = 76, DropDownStyle = ComboBoxStyle.DropDownList };
         cmb.Items.AddRange(WindowInputBackend.CommonKeys);
         cmb.SelectedItem = defaultKey;
         if (cmb.SelectedIndex < 0) cmb.SelectedIndex = 0;
@@ -621,7 +620,7 @@ public sealed class MainForm : Form
         c.LootKey = _cmbLootKey.Text;
         c.LootPressCount = (int)_numLootCount.Value;
 
-        c.ReadMonsterHpAndName = _chkVisionTargetFilter.Checked;
+        c.ReadMonsterHpAndName = true;
         c.CircleRoamEnabled = _chkCircleRoam.Checked;
         c.RoamRadius = _trkRoamRadius.Value;
 
@@ -650,7 +649,6 @@ public sealed class MainForm : Form
         _chkTarget.Checked = c.AutoTargetEnabled; _cmbTargetKey.SelectedItem = c.TargetKey; _numTargetMs.Value = Math.Clamp(c.TargetIntervalMs, 200, 15000);
         _chkAttack.Checked = c.AutoAttackEnabled; _cmbAttackKey.SelectedItem = c.AttackKey; _numAttackMs.Value = Math.Clamp(c.AttackIntervalMs, 150, 5000);
         _chkLoot.Checked = c.AutoLootEnabled; _cmbLootKey.SelectedItem = c.LootKey; _numLootCount.Value = Math.Clamp(c.LootPressCount, 1, 8);
-        _chkVisionTargetFilter.Checked = c.ReadMonsterHpAndName;
         _chkCircleRoam.Checked = c.CircleRoamEnabled;
         _trkRoamRadius.Value = Math.Clamp(c.RoamRadius, 5, 20);
 
