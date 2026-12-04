@@ -6,6 +6,7 @@ using RoseOnlineTool.Core.Engine;
 using RoseOnlineTool.Core.Engine.Navigation;
 using RoseOnlineTool.Core.Models;
 using RoseOnlineTool.Core.Offsets;
+using RoseOnlineTool.Core.Vision;
 using RoseOnlineTool.Core.Web;
 
 namespace RoseOnlineTool.App;
@@ -18,11 +19,13 @@ public sealed class MainForm : Form
     private readonly GameSession _session;
     private readonly BotEngine _memoryEngine;
     private readonly WindowInputBackend _inputBackend;
+    private readonly ScreenVisionReader _visionReader;
     private readonly SimpleActionRunner _actionRunner;
     private readonly RemoteControlServer _webServer;
     private readonly WaypointRecorder _recorder = new();
     private readonly System.Windows.Forms.Timer _uiTimer;
     private AdvancedWindow? _advancedWindow;
+    private bool _pollingHud;
 
     // Connection & Primary Controls
     private ComboBox _cmbProcesses = null!;
@@ -30,6 +33,13 @@ public sealed class MainForm : Form
     private Button _btnStop = null!;
     private Label _lblStatusBanner = null!;
     private TextBox _txtActivity = null!;
+
+    // Live Vision HUD Strip (Quick Actions)
+    private Label _lblMonsterReadout = null!;
+    private ProgressBar _barMonsterHp = null!;
+    private Label _lblPlayerReadout = null!;
+    private ProgressBar _barPlayerHp = null!;
+    private Label _lblTargetFilterSummary = null!;
 
     // Simple Action Dashboard Controls
     private CheckBox _chkTarget = null!;
@@ -42,7 +52,12 @@ public sealed class MainForm : Form
 
     private CheckBox _chkLoot = null!;
     private ComboBox _cmbLootKey = null!;
-    private NumericUpDown _numLootMs = null!;
+    private NumericUpDown _numLootCount = null!;
+
+    private CheckBox _chkCircleRoam = null!;
+    private TrackBar _trkRoamRadius = null!;
+    private Label _lblRoamRadiusVal = null!;
+    private CheckBox _chkVisionTargetFilter = null!;
 
     private readonly CheckBox[] _chkSkill = new CheckBox[4];
     private readonly ComboBox[] _cmbSkillKey = new ComboBox[4];
@@ -50,11 +65,11 @@ public sealed class MainForm : Form
 
     private CheckBox _chkHpPot = null!;
     private ComboBox _cmbHpKey = null!;
-    private NumericUpDown _numHpSec = null!;
+    private NumericUpDown _numHpPct = null!;
 
     private CheckBox _chkMpPot = null!;
     private ComboBox _cmbMpKey = null!;
-    private NumericUpDown _numMpSec = null!;
+    private NumericUpDown _numMpPct = null!;
 
     private CheckBox _chkBuff = null!;
     private ComboBox _cmbBuffKey = null!;
@@ -75,8 +90,8 @@ public sealed class MainForm : Form
     public MainForm()
     {
         Text = "Rose Online Tool";
-        Size = new Size(1020, 680);
-        MinimumSize = new Size(920, 600);
+        Size = new Size(1060, 720);
+        MinimumSize = new Size(940, 640);
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = Color.FromArgb(22, 25, 34);
         ForeColor = Color.FromArgb(234, 238, 246);
@@ -91,7 +106,8 @@ public sealed class MainForm : Form
         _session = new GameSession(_offsets, _database);
         _memoryEngine = new BotEngine(_session, new BotProfile());
         _inputBackend = new WindowInputBackend();
-        _actionRunner = new SimpleActionRunner(_inputBackend);
+        _visionReader = new ScreenVisionReader();
+        _actionRunner = new SimpleActionRunner(_inputBackend, _visionReader, GetWhitelistedMonsterCoreNames);
         _webServer = new RemoteControlServer(_memoryEngine, 2458);
 
         _session.Log += LogMessage;
@@ -105,11 +121,26 @@ public sealed class MainForm : Form
         PopulateMonsterCatalog("");
         PopulateSkillCatalog("");
 
-        LogMessage($"Ready — {_database.TotalLoadedRecords:N0} game records loaded. Select trose.exe and click Connect.");
+        LogMessage($"Ready — {_database.TotalLoadedRecords:N0} game records loaded. Select trose.exe and click Connect to Game.");
 
-        _uiTimer = new System.Windows.Forms.Timer { Interval = 500 };
+        _uiTimer = new System.Windows.Forms.Timer { Interval = 600 };
         _uiTimer.Tick += OnUiTick;
         _uiTimer.Start();
+    }
+
+    private IReadOnlyCollection<string> GetWhitelistedMonsterCoreNames()
+    {
+        var names = new List<string>();
+        foreach (int id in _memoryEngine.Profile.MonsterWhitelistIds)
+        {
+            if (_database.Monsters.TryGetValue(id, out var entry))
+            {
+                string core = ScreenVisionReader.ExtractCoreMonsterName(entry.BestName);
+                if (!string.IsNullOrWhiteSpace(core))
+                    names.Add(core);
+            }
+        }
+        return names;
     }
 
     private static string ResolveDataDirectory()
@@ -142,7 +173,7 @@ public sealed class MainForm : Form
         _txtActivity = new TextBox
         {
             Dock = DockStyle.Bottom,
-            Height = 105,
+            Height = 100,
             Multiline = true,
             ReadOnly = true,
             ScrollBars = ScrollBars.Vertical,
@@ -165,7 +196,7 @@ public sealed class MainForm : Form
         var header = new Panel
         {
             Dock = DockStyle.Top,
-            Height = 56,
+            Height = 54,
             BackColor = Color.FromArgb(16, 19, 27),
             Padding = new Padding(12, 6, 12, 6)
         };
@@ -173,7 +204,7 @@ public sealed class MainForm : Form
         var pic = new PictureBox
         {
             Dock = DockStyle.Left,
-            Width = 86,
+            Width = 84,
             SizeMode = PictureBoxSizeMode.Zoom,
             BackColor = Color.Transparent
         };
@@ -206,7 +237,7 @@ public sealed class MainForm : Form
         var badge = new Label
         {
             Dock = DockStyle.Right,
-            Width = 160,
+            Width = 155,
             Text = isAdmin ? "● Administrator   " : "○ Standard User   ",
             TextAlign = ContentAlignment.MiddleRight,
             Font = new Font("Segoe UI", 8.8f),
@@ -225,26 +256,21 @@ public sealed class MainForm : Form
         var strip = new Panel
         {
             Dock = DockStyle.Top,
-            Height = 82,
+            Height = 80,
             BackColor = Color.FromArgb(28, 32, 44),
             Padding = new Padding(12, 8, 12, 6)
         };
 
-        var row = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            Height = 40,
-            WrapContents = false
-        };
+        var row = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 38, WrapContents = false };
 
         _cmbProcesses = new ComboBox { Width = 250, DropDownStyle = ComboBoxStyle.DropDownList, Margin = new Padding(0, 4, 6, 0) };
         var btnRefresh = CreateButton("Refresh", (_, _) => RefreshProcessList());
         var btnConnect = CreateButton("Connect to Game", (_, _) => ConnectSelectedProcess(), Color.FromArgb(46, 134, 222));
 
-        _btnStart = CreateButton("Start Bot", (_, _) => StartSimpleBot(), Color.FromArgb(46, 160, 67));
+        _btnStart = CreateButton("Start Hunt", (_, _) => StartSimpleBot(), Color.FromArgb(46, 160, 67));
         _btnStart.Width = 110;
-        _btnStop = CreateButton("Stop Bot", (_, _) => StopSimpleBot(), Color.FromArgb(218, 54, 51));
-        _btnStop.Width = 100;
+        _btnStop = CreateButton("Stop", (_, _) => StopSimpleBot(), Color.FromArgb(218, 54, 51));
+        _btnStop.Width = 90;
         _btnStop.Enabled = false;
 
         var btnSave = CreateButton("Save Setup", (_, _) => SaveSetup());
@@ -255,7 +281,7 @@ public sealed class MainForm : Form
         _lblStatusBanner = new Label
         {
             Dock = DockStyle.Bottom,
-            Height = 24,
+            Height = 22,
             Text = "Disconnected — Launch Rose Online (trose.exe) and click Connect to Game.",
             TextAlign = ContentAlignment.MiddleLeft,
             ForeColor = Color.FromArgb(165, 185, 215),
@@ -275,27 +301,82 @@ public sealed class MainForm : Form
         {
             Dock = DockStyle.Fill,
             ColumnCount = 3,
-            RowCount = 2,
+            RowCount = 3,
             Padding = new Padding(10)
         };
-        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33f));
-        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33f));
-        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33f));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 34f));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33f));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33f));
+        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 62));
         grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
+        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
 
-        // Card 1: Combat & Looting
-        var cardCombat = CreateCard("1. Combat & Auto-Loot");
-        var flCombat = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(8) };
+        // Row 0: Live HUD Vision Strip (Monster HP + Player HP + Target List Summary)
+        var hudStrip = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 3,
+            BackColor = Color.FromArgb(18, 22, 32),
+            Padding = new Padding(10, 6, 10, 6)
+        };
+        hudStrip.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40f));
+        hudStrip.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35f));
+        hudStrip.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
 
-        (_chkTarget, _cmbTargetKey, _numTargetMs) = AddActionRow(flCombat, "Auto-Target", true, "Tab", 2500, 200, 30000, "ms");
-        (_chkAttack, _cmbAttackKey, _numAttackMs) = AddActionRow(flCombat, "Auto-Attack", true, "F1", 600, 150, 10000, "ms");
-        (_chkLoot, _cmbLootKey, _numLootMs) = AddActionRow(flCombat, "Auto-Loot", true, "Space", 1200, 200, 15000, "ms");
+        var monBox = new Panel { Dock = DockStyle.Fill };
+        _lblMonsterReadout = new Label { Dock = DockStyle.Top, Height = 20, Text = "Target Monster: None (0%)", ForeColor = Color.FromArgb(255, 155, 145), Font = new Font("Segoe UI Semibold", 9f) };
+        _barMonsterHp = new ProgressBar { Dock = DockStyle.Bottom, Height = 16, Minimum = 0, Maximum = 100, Value = 0 };
+        monBox.Controls.Add(_lblMonsterReadout);
+        monBox.Controls.Add(_barMonsterHp);
+
+        var plyBox = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12, 0, 12, 0) };
+        _lblPlayerReadout = new Label { Dock = DockStyle.Top, Height = 20, Text = "Your HP: --%  |  MP: --%", ForeColor = Color.FromArgb(135, 220, 165), Font = new Font("Segoe UI Semibold", 9f) };
+        _barPlayerHp = new ProgressBar { Dock = DockStyle.Bottom, Height = 16, Minimum = 0, Maximum = 100, Value = 100 };
+        plyBox.Controls.Add(_lblPlayerReadout);
+        plyBox.Controls.Add(_barPlayerHp);
+
+        var filterBox = new Panel { Dock = DockStyle.Fill };
+        _lblTargetFilterSummary = new Label { Dock = DockStyle.Top, Height = 22, Text = "Target List: Any Monster", ForeColor = Color.FromArgb(150, 195, 255), Font = new Font("Segoe UI", 8.8f) };
+        var btnReadHud = CreateButton("Read Monster HP Now", async (_, _) => await PollHudToUiAsync(), Color.FromArgb(58, 72, 105));
+        btnReadHud.Dock = DockStyle.Bottom;
+        btnReadHud.Height = 24;
+        filterBox.Controls.Add(_lblTargetFilterSummary);
+        filterBox.Controls.Add(btnReadHud);
+
+        hudStrip.Controls.Add(monBox, 0, 0);
+        hudStrip.Controls.Add(plyBox, 1, 0);
+        hudStrip.Controls.Add(filterBox, 2, 0);
+
+        // Card 1: Combat, Auto-Loot & Circle Roam
+        var cardCombat = CreateCard("1. Hunt, Auto-Loot & Circle Roam");
+        var flCombat = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(8, 4, 8, 4) };
+
+        (_chkTarget, _cmbTargetKey, _numTargetMs) = AddActionRow(flCombat, "Target Key", true, "Tab", 1200, 200, 15000, "ms");
+        (_chkAttack, _cmbAttackKey, _numAttackMs) = AddActionRow(flCombat, "Attack Key", true, "F1", 600, 150, 5000, "ms");
+        (_chkLoot, _cmbLootKey, _numLootCount) = AddActionRow(flCombat, "Loot on Kill", true, "Space", 3, 1, 8, "x");
+
+        _chkVisionTargetFilter = new CheckBox
+        {
+            Text = "Read Monster HP & Match Target List",
+            Checked = true,
+            AutoSize = true,
+            ForeColor = Color.FromArgb(220, 232, 250),
+            Margin = new Padding(2, 6, 2, 2)
+        };
+        flCombat.Controls.Add(_chkVisionTargetFilter);
+
+        var roamRow = new FlowLayoutPanel { Width = 300, Height = 36, WrapContents = false, Margin = new Padding(0, 4, 0, 0) };
+        _chkCircleRoam = new CheckBox { Text = "Circle Roam", Checked = true, Width = 96, Margin = new Padding(2, 6, 4, 0) };
+        _trkRoamRadius = new TrackBar { Minimum = 5, Maximum = 20, Value = 12, TickFrequency = 5, Width = 125, Height = 28 };
+        _lblRoamRadiusVal = new Label { Text = "r = 12", Width = 48, Margin = new Padding(4, 7, 0, 0), ForeColor = Color.FromArgb(145, 215, 255) };
+        _trkRoamRadius.ValueChanged += (_, _) => _lblRoamRadiusVal.Text = $"r = {_trkRoamRadius.Value}";
+        roamRow.Controls.AddRange(new Control[] { _chkCircleRoam, _trkRoamRadius, _lblRoamRadiusVal });
+        flCombat.Controls.Add(roamRow);
         cardCombat.Controls.Add(flCombat);
 
         // Card 2: Skill Rotation
-        var cardSkills = CreateCard("2. Skill Rotation (Hotkeys)");
-        var flSkills = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(8) };
+        var cardSkills = CreateCard("2. Skill Rotation");
+        var flSkills = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(8, 4, 8, 4) };
         string[] defaultKeys = { "F2", "F3", "F4", "F5" };
         int[] defaultCds = { 4, 8, 12, 20 };
         for (int i = 0; i < 4; i++)
@@ -304,32 +385,39 @@ public sealed class MainForm : Form
         }
         cardSkills.Controls.Add(flSkills);
 
-        // Card 3: Potions & Buffs
-        var cardSupport = CreateCard("3. Potions & Auto-Buff");
-        var flSupport = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(8) };
-        (_chkHpPot, _cmbHpKey, _numHpSec) = AddActionRow(flSupport, "HP Potion", false, "F9", 15, 1, 600, "sec");
-        (_chkMpPot, _cmbMpKey, _numMpSec) = AddActionRow(flSupport, "MP Potion", false, "F10", 20, 1, 600, "sec");
+        // Card 3: Potions & Buffs (HP/MP % based)
+        var cardSupport = CreateCard("3. Potions (HP/MP %) & Buff");
+        var flSupport = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(8, 4, 8, 4) };
+        (_chkHpPot, _cmbHpKey, _numHpPct) = AddActionRow(flSupport, "HP Pot <", false, "F9", 65, 10, 95, "%");
+        (_chkMpPot, _cmbMpKey, _numMpPct) = AddActionRow(flSupport, "MP Pot <", false, "F10", 40, 10, 95, "%");
         (_chkBuff, _cmbBuffKey, _numBuffSec) = AddActionRow(flSupport, "Auto-Buff", false, "F8", 120, 5, 1800, "sec");
         cardSupport.Controls.Add(flSupport);
 
-        // Bottom Test Strip
+        // Row 2: Quick Test Strip
         var testBar = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill,
             BackColor = Color.FromArgb(26, 30, 40),
-            Padding = new Padding(8, 6, 8, 6)
+            Padding = new Padding(8, 5, 8, 5)
         };
         testBar.Controls.Add(new Label { Text = "Quick Test:", AutoSize = true, Margin = new Padding(4, 7, 8, 0), ForeColor = Color.FromArgb(165, 180, 205) });
         testBar.Controls.Add(CreateButton("Send Target", (_, _) => TestKey(_cmbTargetKey.Text, "Target")));
         testBar.Controls.Add(CreateButton("Send Attack", (_, _) => TestKey(_cmbAttackKey.Text, "Attack")));
         testBar.Controls.Add(CreateButton("Send Skill 1", (_, _) => TestKey(_cmbSkillKey[0].Text, "Skill 1")));
         testBar.Controls.Add(CreateButton("Send Loot", (_, _) => TestKey(_cmbLootKey.Text, "Loot")));
-        testBar.Controls.Add(CreateButton("Send Sit (Insert)", (_, _) => TestKey("Insert", "Sit/Stand")));
+        testBar.Controls.Add(CreateButton("Test Roam Step", (_, _) =>
+        {
+            if (!_inputBackend.HasValidWindow) { LogMessage("Connect to game first."); return; }
+            _inputBackend.SendClickNormalized(0.62f, 0.50f);
+            LogMessage("Sent test circle roam click.");
+        }));
 
-        grid.Controls.Add(cardCombat, 0, 0);
-        grid.Controls.Add(cardSkills, 1, 0);
-        grid.Controls.Add(cardSupport, 2, 0);
-        grid.Controls.Add(testBar, 0, 1);
+        grid.Controls.Add(hudStrip, 0, 0);
+        grid.SetColumnSpan(hudStrip, 3);
+        grid.Controls.Add(cardCombat, 0, 1);
+        grid.Controls.Add(cardSkills, 1, 1);
+        grid.Controls.Add(cardSupport, 2, 1);
+        grid.Controls.Add(testBar, 0, 2);
         grid.SetColumnSpan(testBar, 3);
 
         page.Controls.Add(grid);
@@ -352,7 +440,10 @@ public sealed class MainForm : Form
         _lstMonsterCatalog.DoubleClick += (_, _) =>
         {
             if (_lstMonsterCatalog.SelectedItem is CatalogEntry m && _memoryEngine.Profile.MonsterWhitelistIds.Add(m.ID))
+            {
                 _lstMonsterWhitelist.Items.Add(m);
+                UpdateTargetFilterSummary();
+            }
         };
         _lstMonsterWhitelist.DoubleClick += (_, _) =>
         {
@@ -360,6 +451,7 @@ public sealed class MainForm : Form
             {
                 _memoryEngine.Profile.MonsterWhitelistIds.Remove(m.ID);
                 _lstMonsterWhitelist.Items.Remove(m);
+                UpdateTargetFilterSummary();
             }
         };
 
@@ -425,7 +517,7 @@ public sealed class MainForm : Form
     private (CheckBox chk, ComboBox keyBox, NumericUpDown num) AddActionRow(
         FlowLayoutPanel parent, string label, bool enabled, string defaultKey, int defaultVal, int min, int max, string unit)
     {
-        var row = new FlowLayoutPanel { Width = 285, Height = 34, WrapContents = false, Margin = new Padding(0, 4, 0, 4) };
+        var row = new FlowLayoutPanel { Width = 300, Height = 32, WrapContents = false, Margin = new Padding(0, 3, 0, 3) };
         var chk = new CheckBox { Text = label, Checked = enabled, Width = 104, Margin = new Padding(0, 5, 4, 0) };
         var cmb = new ComboBox { Width = 68, DropDownStyle = ComboBoxStyle.DropDownList };
         cmb.Items.AddRange(WindowInputBackend.CommonKeys);
@@ -438,6 +530,14 @@ public sealed class MainForm : Form
         row.Controls.AddRange(new Control[] { chk, cmb, num, lblUnit });
         parent.Controls.Add(row);
         return (chk, cmb, num);
+    }
+
+    private void UpdateTargetFilterSummary()
+    {
+        var names = GetWhitelistedMonsterCoreNames();
+        _lblTargetFilterSummary.Text = names.Count == 0
+            ? "Target List: Any Monster"
+            : $"Target List ({names.Count}): {string.Join(", ", names.Take(3))}";
     }
 
     private void OpenAdvancedWindow()
@@ -480,10 +580,11 @@ public sealed class MainForm : Form
         }
         catch (Exception ex)
         {
-            LogMessage($"Memory attach note: {ex.Message} (Universal Hotkey Mode still works!)");
+            LogMessage($"Memory attach note: {ex.Message} (Vision + Hotkey Hunt still works!)");
         }
 
         UpdateStatusBanner();
+        _ = PollHudToUiAsync();
     }
 
     private void StartSimpleBot()
@@ -518,15 +619,19 @@ public sealed class MainForm : Form
 
         c.AutoLootEnabled = _chkLoot.Checked;
         c.LootKey = _cmbLootKey.Text;
-        c.LootIntervalMs = (int)_numLootMs.Value;
+        c.LootPressCount = (int)_numLootCount.Value;
+
+        c.ReadMonsterHpAndName = _chkVisionTargetFilter.Checked;
+        c.CircleRoamEnabled = _chkCircleRoam.Checked;
+        c.RoamRadius = _trkRoamRadius.Value;
 
         c.AutoHpPotionEnabled = _chkHpPot.Checked;
         c.HpPotionKey = _cmbHpKey.Text;
-        c.HpPotionIntervalSec = (int)_numHpSec.Value;
+        c.HpPotionThresholdPercent = (int)_numHpPct.Value;
 
         c.AutoMpPotionEnabled = _chkMpPot.Checked;
         c.MpPotionKey = _cmbMpKey.Text;
-        c.MpPotionIntervalSec = (int)_numMpSec.Value;
+        c.MpPotionThresholdPercent = (int)_numMpPct.Value;
 
         c.AutoBuffEnabled = _chkBuff.Checked;
         c.BuffKey = _cmbBuffKey.Text;
@@ -542,11 +647,15 @@ public sealed class MainForm : Form
 
     private void ApplySimpleConfigToUi(SimpleActionConfig c)
     {
-        _chkTarget.Checked = c.AutoTargetEnabled; _cmbTargetKey.SelectedItem = c.TargetKey; _numTargetMs.Value = Math.Clamp(c.TargetIntervalMs, 200, 30000);
-        _chkAttack.Checked = c.AutoAttackEnabled; _cmbAttackKey.SelectedItem = c.AttackKey; _numAttackMs.Value = Math.Clamp(c.AttackIntervalMs, 150, 10000);
-        _chkLoot.Checked = c.AutoLootEnabled; _cmbLootKey.SelectedItem = c.LootKey; _numLootMs.Value = Math.Clamp(c.LootIntervalMs, 200, 15000);
-        _chkHpPot.Checked = c.AutoHpPotionEnabled; _cmbHpKey.SelectedItem = c.HpPotionKey; _numHpSec.Value = Math.Clamp(c.HpPotionIntervalSec, 1, 600);
-        _chkMpPot.Checked = c.AutoMpPotionEnabled; _cmbMpKey.SelectedItem = c.MpPotionKey; _numMpSec.Value = Math.Clamp(c.MpPotionIntervalSec, 1, 600);
+        _chkTarget.Checked = c.AutoTargetEnabled; _cmbTargetKey.SelectedItem = c.TargetKey; _numTargetMs.Value = Math.Clamp(c.TargetIntervalMs, 200, 15000);
+        _chkAttack.Checked = c.AutoAttackEnabled; _cmbAttackKey.SelectedItem = c.AttackKey; _numAttackMs.Value = Math.Clamp(c.AttackIntervalMs, 150, 5000);
+        _chkLoot.Checked = c.AutoLootEnabled; _cmbLootKey.SelectedItem = c.LootKey; _numLootCount.Value = Math.Clamp(c.LootPressCount, 1, 8);
+        _chkVisionTargetFilter.Checked = c.ReadMonsterHpAndName;
+        _chkCircleRoam.Checked = c.CircleRoamEnabled;
+        _trkRoamRadius.Value = Math.Clamp(c.RoamRadius, 5, 20);
+
+        _chkHpPot.Checked = c.AutoHpPotionEnabled; _cmbHpKey.SelectedItem = c.HpPotionKey; _numHpPct.Value = Math.Clamp(c.HpPotionThresholdPercent, 10, 95);
+        _chkMpPot.Checked = c.AutoMpPotionEnabled; _cmbMpKey.SelectedItem = c.MpPotionKey; _numMpPct.Value = Math.Clamp(c.MpPotionThresholdPercent, 10, 95);
         _chkBuff.Checked = c.AutoBuffEnabled; _cmbBuffKey.SelectedItem = c.BuffKey; _numBuffSec.Value = Math.Clamp(c.BuffIntervalSec, 5, 1800);
 
         for (int i = 0; i < Math.Min(4, c.SkillSlots.Count); i++)
@@ -554,6 +663,52 @@ public sealed class MainForm : Form
             _chkSkill[i].Checked = c.SkillSlots[i].Enabled;
             _cmbSkillKey[i].SelectedItem = c.SkillSlots[i].Key;
             _numSkillCd[i].Value = Math.Clamp(c.SkillSlots[i].CooldownSeconds, 1, 300);
+        }
+    }
+
+    private async Task PollHudToUiAsync()
+    {
+        if (_pollingHud || !_inputBackend.HasValidWindow) return;
+        _pollingHud = true;
+        try
+        {
+            var snap = await _actionRunner.PollHudOnceAsync();
+            ApplyHudSnapshot(snap);
+        }
+        finally
+        {
+            _pollingHud = false;
+        }
+    }
+
+    private void ApplyHudSnapshot(HudVisionSnapshot snap)
+    {
+        if (IsDisposed) return;
+        if (InvokeRequired) { BeginInvoke(() => ApplyHudSnapshot(snap)); return; }
+
+        if (snap.HasTarget)
+        {
+            string name = string.IsNullOrWhiteSpace(snap.MonsterName) ? "Targeted Monster" : snap.MonsterName;
+            var whitelist = GetWhitelistedMonsterCoreNames();
+            bool ok = ScreenVisionReader.MatchesTargetList(snap.MonsterName, whitelist);
+            string tag = whitelist.Count == 0 ? "" : (ok ? " [MATCH]" : " [SKIP]");
+            _lblMonsterReadout.Text = $"Target: {name} ({snap.MonsterHpPercent:F0}%){tag}";
+            _barMonsterHp.Value = Math.Clamp((int)Math.Round(snap.MonsterHpPercent), 0, 100);
+        }
+        else
+        {
+            _lblMonsterReadout.Text = "Target Monster: None (0%)";
+            _barMonsterHp.Value = 0;
+        }
+
+        if (snap.PlayerBarDetected)
+        {
+            _lblPlayerReadout.Text = $"Your HP: {snap.PlayerHpPercent:F0}%  |  MP: {snap.PlayerMpPercent:F0}%";
+            _barPlayerHp.Value = Math.Clamp((int)Math.Round(snap.PlayerHpPercent), 0, 100);
+        }
+        else
+        {
+            _lblPlayerReadout.Text = "Your HP: (HUD bar not detected)";
         }
     }
 
@@ -646,18 +801,27 @@ public sealed class MainForm : Form
         {
             var elapsed = DateTime.UtcNow - _actionRunner.StartedAtUtc;
             _lblStatusBanner.ForeColor = Color.FromArgb(95, 225, 135);
-            _lblStatusBanner.Text = $"● RUNNING (Universal Hotkey Mode)  |  Window: \"{_inputBackend.WindowTitle}\"  |  Actions Sent: {_actionRunner.ActionsSent:N0}  |  Uptime: {elapsed:hh\\:mm\\:ss}";
+            _lblStatusBanner.Text = $"● RUNNING [{_actionRunner.CurrentPhase}]  |  Kills: {_actionRunner.KillsCount}  |  Actions: {_actionRunner.ActionsSent:N0}  |  Uptime: {elapsed:hh\\:mm\\:ss}";
         }
         else
         {
             _lblStatusBanner.ForeColor = Color.FromArgb(120, 195, 255);
-            _lblStatusBanner.Text = $"● Connected to \"{_inputBackend.WindowTitle}\"  |  Ready — Configure keys below and click Start Bot.";
+            _lblStatusBanner.Text = $"● Connected to \"{_inputBackend.WindowTitle}\"  |  Ready — Click Start Hunt.";
         }
     }
 
     private void OnUiTick(object? sender, EventArgs e)
     {
         UpdateStatusBanner();
+
+        if (_actionRunner.IsRunning && _actionRunner.LastHud != null)
+        {
+            ApplyHudSnapshot(_actionRunner.LastHud);
+        }
+        else if (_inputBackend.HasValidWindow && !_actionRunner.IsRunning)
+        {
+            _ = PollHudToUiAsync();
+        }
 
         if (_session.IsAttached && (_advancedWindow is { Visible: true } || _recorder.IsRecording))
         {

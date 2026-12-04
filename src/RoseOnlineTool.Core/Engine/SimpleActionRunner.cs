@@ -1,4 +1,5 @@
 using RoseOnlineTool.Core.Actions;
+using RoseOnlineTool.Core.Vision;
 
 namespace RoseOnlineTool.Core.Engine;
 
@@ -12,25 +13,40 @@ public sealed class QuickSkillSlot
 
 public sealed class SimpleActionConfig
 {
+    // Combat & Target Detection
     public bool AutoTargetEnabled { get; set; } = true;
     public string TargetKey { get; set; } = "Tab";
-    public int TargetIntervalMs { get; set; } = 2500;
+    public int TargetIntervalMs { get; set; } = 1200;
 
     public bool AutoAttackEnabled { get; set; } = true;
     public string AttackKey { get; set; } = "F1";
     public int AttackIntervalMs { get; set; } = 600;
 
+    // Auto-Loot on Kill
     public bool AutoLootEnabled { get; set; } = true;
     public string LootKey { get; set; } = "Space";
-    public int LootIntervalMs { get; set; } = 1200;
+    public int LootPressCount { get; set; } = 3;
+    public int LootIntervalMs { get; set; } = 280;
 
+    // 5-20 Radius Circle Roaming
+    public bool CircleRoamEnabled { get; set; } = true;
+    public int RoamRadius { get; set; } = 12; // 5 to 20
+    public int RoamStepWaitMs { get; set; } = 1200;
+
+    // Vision & Target List Filtering
+    public bool ReadMonsterHpAndName { get; set; } = true;
+    public int StuckTimeoutSeconds { get; set; } = 8;
+
+    // Recovery & Buffs (HP/MP % threshold when HUD bar detected, or interval fallback)
     public bool AutoHpPotionEnabled { get; set; }
     public string HpPotionKey { get; set; } = "F9";
-    public int HpPotionIntervalSec { get; set; } = 15;
+    public int HpPotionThresholdPercent { get; set; } = 65;
+    public int HpPotionCooldownSec { get; set; } = 4;
 
     public bool AutoMpPotionEnabled { get; set; }
     public string MpPotionKey { get; set; } = "F10";
-    public int MpPotionIntervalSec { get; set; } = 20;
+    public int MpPotionThresholdPercent { get; set; } = 40;
+    public int MpPotionCooldownSec { get; set; } = 4;
 
     public bool AutoBuffEnabled { get; set; }
     public string BuffKey { get; set; } = "F8";
@@ -46,30 +62,47 @@ public sealed class SimpleActionConfig
 }
 
 /// <summary>
-/// Patch-independent background hotkey automation loop so users can run combat,
-/// skills, looting, potions, and buffs immediately even when memory offsets shift after a game update.
+/// Vision-assisted Smart Hunt & 5-20 Radius Circle Roam runner:
+/// 1. Targets a monster -> reads Monster HP% & Name via ScreenVisionReader
+/// 2. Verifies the monster matches the user's Target List (e.g. Choropy)
+/// 3. Attacks + casts skills while Monster HP > 0%, using HP/MP potions when low
+/// 4. Immediately Auto-Loots when Monster HP hits 0% / target dies
+/// 5. Orbits in a 5-20 radius circle around the starting anchor to find new targets
 /// </summary>
 public sealed class SimpleActionRunner : IDisposable
 {
     private readonly WindowInputBackend _input;
+    private readonly ScreenVisionReader _vision;
+    private readonly Func<IReadOnlyCollection<string>> _getTargetListNames;
+
     public SimpleActionConfig Config { get; set; } = new();
     public bool IsRunning => _cts != null && !_cts.IsCancellationRequested;
+    public string CurrentPhase { get; private set; } = "Idle";
     public long ActionsSent { get; private set; }
+    public int KillsCount { get; private set; }
     public DateTime StartedAtUtc { get; private set; }
+    public HudVisionSnapshot? LastHud { get; private set; }
 
     private CancellationTokenSource? _cts;
-    private DateTime _lastTargetUtc = DateTime.MinValue;
-    private DateTime _lastAttackUtc = DateTime.MinValue;
-    private DateTime _lastLootUtc = DateTime.MinValue;
     private DateTime _lastHpUtc = DateTime.MinValue;
     private DateTime _lastMpUtc = DateTime.MinValue;
     private DateTime _lastBuffUtc = DateTime.MinValue;
 
+    // Virtual 2D circle-orbit state (keeps roaming bounded within [5..20] radius around anchor 0,0)
+    private double _orbitAngleRad;
+    private double _virtualX;
+    private double _virtualY;
+
     public event Action<string>? Log;
 
-    public SimpleActionRunner(WindowInputBackend input)
+    public SimpleActionRunner(
+        WindowInputBackend input,
+        ScreenVisionReader vision,
+        Func<IReadOnlyCollection<string>> getTargetListNames)
     {
         _input = input;
+        _vision = vision;
+        _getTargetListNames = getTargetListNames;
     }
 
     public bool Start()
@@ -82,10 +115,19 @@ public sealed class SimpleActionRunner : IDisposable
         }
 
         ActionsSent = 0;
+        KillsCount = 0;
+        _orbitAngleRad = 0;
+        _virtualX = 0;
+        _virtualY = 0;
         StartedAtUtc = DateTime.UtcNow;
+        CurrentPhase = "Scanning";
+
         _cts = new CancellationTokenSource();
         _ = Task.Run(() => LoopAsync(_cts.Token));
-        Log?.Invoke("Simple Automation started (Universal Hotkey Mode).");
+
+        var targets = _getTargetListNames();
+        string targetSummary = targets.Count > 0 ? string.Join(", ", targets) : "Any Monster";
+        Log?.Invoke($"Smart Hunt started | Targets: [{targetSummary}] | Circle Roam: {(Config.CircleRoamEnabled ? $"Radius {Config.RoamRadius}" : "Off")}");
         return true;
     }
 
@@ -95,65 +137,87 @@ public sealed class SimpleActionRunner : IDisposable
         _cts?.Cancel();
         _cts?.Dispose();
         _cts = null;
-        Log?.Invoke($"Simple Automation stopped ({ActionsSent} actions sent).");
+        CurrentPhase = "Idle";
+        Log?.Invoke($"Smart Hunt stopped ({KillsCount} kills, {ActionsSent} actions).");
+    }
+
+    public async Task<HudVisionSnapshot> PollHudOnceAsync()
+    {
+        if (!_input.HasValidWindow)
+            return new HudVisionSnapshot(false, 0f, string.Empty, 100f, 100f, false, DateTime.UtcNow);
+
+        var snap = await _vision.ReadHudAsync(_input.TargetWindowHandle, readMonsterName: true).ConfigureAwait(false);
+        LastHud = snap;
+        return snap;
     }
 
     private async Task LoopAsync(CancellationToken ct)
     {
+        int missedTargetCycles = 0;
+
         while (!ct.IsCancellationRequested)
         {
             try
             {
                 if (!_input.HasValidWindow)
                 {
-                    Log?.Invoke("Game window closed. Stopping automation.");
+                    Log?.Invoke("Game window closed. Stopping Smart Hunt.");
                     Stop();
                     break;
                 }
 
-                var now = DateTime.UtcNow;
+                // 1. Read HUD & maintain potions/buffs
+                var hud = await PollHudOnceAsync().ConfigureAwait(false);
+                HandleSupportActions(hud);
 
-                if (Config.AutoBuffEnabled && (now - _lastBuffUtc).TotalSeconds >= Math.Max(5, Config.BuffIntervalSec))
+                var whitelist = _getTargetListNames();
+
+                // 2. Acquire target if none selected
+                if (!hud.HasTarget && Config.AutoTargetEnabled)
                 {
-                    if (_input.SendKey(Config.BuffKey)) { ActionsSent++; _lastBuffUtc = now; }
+                    CurrentPhase = "Targeting";
+                    if (_input.SendKey(Config.TargetKey)) ActionsSent++;
+                    await Task.Delay(320, ct).ConfigureAwait(false);
+                    hud = await PollHudOnceAsync().ConfigureAwait(false);
                 }
 
-                if (Config.AutoHpPotionEnabled && (now - _lastHpUtc).TotalSeconds >= Math.Max(1, Config.HpPotionIntervalSec))
+                // 3. Validate target against Target List
+                if (hud.HasTarget)
                 {
-                    if (_input.SendKey(Config.HpPotionKey)) { ActionsSent++; _lastHpUtc = now; }
-                }
+                    bool allowed = !Config.ReadMonsterHpAndName ||
+                                   whitelist.Count == 0 ||
+                                   ScreenVisionReader.MatchesTargetList(hud.MonsterName, whitelist);
 
-                if (Config.AutoMpPotionEnabled && (now - _lastMpUtc).TotalSeconds >= Math.Max(1, Config.MpPotionIntervalSec))
-                {
-                    if (_input.SendKey(Config.MpPotionKey)) { ActionsSent++; _lastMpUtc = now; }
-                }
-
-                if (Config.AutoTargetEnabled && (now - _lastTargetUtc).TotalMilliseconds >= Math.Max(200, Config.TargetIntervalMs))
-                {
-                    if (_input.SendKey(Config.TargetKey)) { ActionsSent++; _lastTargetUtc = now; }
-                }
-
-                foreach (var slot in Config.SkillSlots)
-                {
-                    if (slot.Enabled && (now - slot.LastSentUtc).TotalSeconds >= Math.Max(1, slot.CooldownSeconds))
+                    if (!allowed)
                     {
-                        if (_input.SendKey(slot.Key))
+                        missedTargetCycles++;
+                        Log?.Invoke($"Skipped \"{hud.MonsterName}\" (not in Target List).");
+                        if (Config.AutoTargetEnabled && _input.SendKey(Config.TargetKey)) ActionsSent++;
+                        await Task.Delay(250, ct).ConfigureAwait(false);
+
+                        if (missedTargetCycles >= 3 && Config.CircleRoamEnabled)
                         {
-                            ActionsSent++;
-                            slot.LastSentUtc = now;
-                            await Task.Delay(120, ct).ConfigureAwait(false);
+                            missedTargetCycles = 0;
+                            await PerformCircleRoamStepAsync(ct).ConfigureAwait(false);
                         }
+                        continue;
                     }
-                }
 
-                if (Config.AutoAttackEnabled && (now - _lastAttackUtc).TotalMilliseconds >= Math.Max(150, Config.AttackIntervalMs))
-                {
-                    if (_input.SendKey(Config.AttackKey)) { ActionsSent++; _lastAttackUtc = now; }
+                    missedTargetCycles = 0;
+                    await EngageTargetUntilDeadAsync(hud, ct).ConfigureAwait(false);
                 }
-
-                if (Config.AutoLootEnabled && (now - _lastLootUtc).TotalMilliseconds >= Math.Max(200, Config.LootIntervalMs))
+                else
                 {
-                    if (_input.SendKey(Config.LootKey)) { ActionsSent++; _lastLootUtc = now; }
+                    missedTargetCycles++;
+                    if (Config.CircleRoamEnabled && missedTargetCycles >= 2)
+                    {
+                        missedTargetCycles = 0;
+                        await PerformCircleRoamStepAsync(ct).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await Task.Delay(Math.Max(250, Config.TargetIntervalMs / 2), ct).ConfigureAwait(false);
+                    }
                 }
             }
             catch (OperationCanceledException)
@@ -162,10 +226,146 @@ public sealed class SimpleActionRunner : IDisposable
             }
             catch (Exception ex)
             {
-                Log?.Invoke($"Action runner error: {ex.Message}");
+                Log?.Invoke($"Smart Hunt error: {ex.Message}");
+                await Task.Delay(500, ct).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private async Task EngageTargetUntilDeadAsync(HudVisionSnapshot initialHud, CancellationToken ct)
+    {
+        string targetLabel = string.IsNullOrWhiteSpace(initialHud.MonsterName) ? "Monster" : initialHud.MonsterName;
+        CurrentPhase = $"Attacking {targetLabel}";
+        Log?.Invoke($"Engaging {targetLabel} (HP {initialHud.MonsterHpPercent:F0}%)");
+
+        float lastHp = initialHud.MonsterHpPercent;
+        DateTime lastHpDropUtc = DateTime.UtcNow;
+        bool killed = false;
+
+        while (!ct.IsCancellationRequested && _input.HasValidWindow)
+        {
+            if (Config.AutoAttackEnabled && _input.SendKey(Config.AttackKey))
+                ActionsSent++;
+
+            var now = DateTime.UtcNow;
+            foreach (var slot in Config.SkillSlots)
+            {
+                if (slot.Enabled && (now - slot.LastSentUtc).TotalSeconds >= Math.Max(1, slot.CooldownSeconds))
+                {
+                    if (_input.SendKey(slot.Key))
+                    {
+                        ActionsSent++;
+                        slot.LastSentUtc = now;
+                        await Task.Delay(120, ct).ConfigureAwait(false);
+                    }
+                }
             }
 
-            await Task.Delay(100, ct).ConfigureAwait(false);
+            await Task.Delay(Math.Clamp(Config.AttackIntervalMs, 200, 3000), ct).ConfigureAwait(false);
+
+            // Fast HP-bar poll (no OCR needed mid-fight)
+            var hud = await _vision.ReadHudAsync(_input.TargetWindowHandle, readMonsterName: false).ConfigureAwait(false);
+            LastHud = hud with { MonsterName = targetLabel };
+            HandleSupportActions(hud);
+
+            if (!hud.HasTarget || hud.MonsterHpPercent <= 0.5f)
+            {
+                killed = true;
+                break;
+            }
+
+            if (hud.MonsterHpPercent < lastHp - 1f)
+            {
+                lastHp = hud.MonsterHpPercent;
+                lastHpDropUtc = DateTime.UtcNow;
+            }
+            else if ((DateTime.UtcNow - lastHpDropUtc).TotalSeconds >= Math.Max(4, Config.StuckTimeoutSeconds))
+            {
+                Log?.Invoke($"Target {targetLabel} HP unchanged for {Config.StuckTimeoutSeconds}s — repositioning.");
+                break;
+            }
+        }
+
+        if (killed)
+        {
+            KillsCount++;
+            Log?.Invoke($"Defeated {targetLabel}! (Total kills: {KillsCount})");
+            if (Config.AutoLootEnabled)
+            {
+                CurrentPhase = "Looting";
+                int presses = Math.Clamp(Config.LootPressCount, 1, 8);
+                for (int i = 0; i < presses && !ct.IsCancellationRequested; i++)
+                {
+                    if (_input.SendKey(Config.LootKey)) ActionsSent++;
+                    await Task.Delay(Math.Clamp(Config.LootIntervalMs, 150, 1500), ct).ConfigureAwait(false);
+                }
+            }
+        }
+    }
+
+    private async Task PerformCircleRoamStepAsync(CancellationToken ct)
+    {
+        int radius = Math.Clamp(Config.RoamRadius, 5, 20);
+        CurrentPhase = $"Roaming (r={radius})";
+
+        // Advance 45 degrees along the circle of radius R around anchor (0, 0)
+        _orbitAngleRad = (_orbitAngleRad + Math.PI / 4.0) % (Math.PI * 2.0);
+        double goalX = radius * Math.Cos(_orbitAngleRad);
+        double goalY = radius * Math.Sin(_orbitAngleRad);
+
+        double dx = goalX - _virtualX;
+        double dy = goalY - _virtualY;
+        double dist = Math.Sqrt(dx * dx + dy * dy);
+        if (dist < 0.01) return;
+
+        // Normalize click offset around screen center (0.50, 0.50), scaled cleanly by radius (5..20)
+        // Radius 5 -> ~14% from center; Radius 20 -> ~34% from center (stays safely inside viewport)
+        double screenSpan = 0.10 + ((radius - 5) / 15.0) * 0.24;
+        float clickX = (float)Math.Clamp(0.50 + (dx / dist) * screenSpan, 0.14, 0.86);
+        float clickY = (float)Math.Clamp(0.50 + (dy / dist) * (screenSpan * 0.78), 0.18, 0.82);
+
+        if (_input.SendClickNormalized(clickX, clickY))
+        {
+            ActionsSent++;
+            _virtualX = goalX;
+            _virtualY = goalY;
+            Log?.Invoke($"Circle roam step (radius {radius}, angle {(int)(_orbitAngleRad * 180 / Math.PI)}°)");
+        }
+
+        await Task.Delay(Math.Clamp(Config.RoamStepWaitMs, 400, 4000), ct).ConfigureAwait(false);
+    }
+
+    private void HandleSupportActions(HudVisionSnapshot hud)
+    {
+        var now = DateTime.UtcNow;
+
+        if (Config.AutoHpPotionEnabled && (now - _lastHpUtc).TotalSeconds >= Math.Max(1, Config.HpPotionCooldownSec))
+        {
+            bool lowHp = hud.PlayerBarDetected ? hud.PlayerHpPercent <= Config.HpPotionThresholdPercent : true;
+            if (lowHp && _input.SendKey(Config.HpPotionKey))
+            {
+                ActionsSent++;
+                _lastHpUtc = now;
+            }
+        }
+
+        if (Config.AutoMpPotionEnabled && (now - _lastMpUtc).TotalSeconds >= Math.Max(1, Config.MpPotionCooldownSec))
+        {
+            bool lowMp = hud.PlayerBarDetected ? hud.PlayerMpPercent <= Config.MpPotionThresholdPercent : true;
+            if (lowMp && _input.SendKey(Config.MpPotionKey))
+            {
+                ActionsSent++;
+                _lastMpUtc = now;
+            }
+        }
+
+        if (Config.AutoBuffEnabled && (now - _lastBuffUtc).TotalSeconds >= Math.Max(5, Config.BuffIntervalSec))
+        {
+            if (_input.SendKey(Config.BuffKey))
+            {
+                ActionsSent++;
+                _lastBuffUtc = now;
+            }
         }
     }
 

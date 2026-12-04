@@ -12,6 +12,17 @@ public sealed class WindowInputBackend
 {
     private const uint WmKeyDown = 0x0100;
     private const uint WmKeyUp = 0x0101;
+    private const uint WmLButtonDown = 0x0201;
+    private const uint WmLButtonUp = 0x0202;
+    private const uint WmMouseMove = 0x0200;
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Rect
+    {
+        public int Left, Top, Right, Bottom;
+        public int Width => Right - Left;
+        public int Height => Bottom - Top;
+    }
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
@@ -21,6 +32,9 @@ public sealed class WindowInputBackend
 
     [DllImport("user32.dll")]
     private static extern bool IsWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetClientRect(IntPtr hWnd, out Rect lpRect);
 
     public IntPtr TargetWindowHandle { get; private set; }
     public string WindowTitle { get; private set; } = string.Empty;
@@ -63,6 +77,26 @@ public sealed class WindowInputBackend
         PostMessage(TargetWindowHandle, WmKeyDown, (IntPtr)vk, lParamDown);
         if (holdMs > 0) Thread.Sleep(holdMs);
         PostMessage(TargetWindowHandle, WmKeyUp, (IntPtr)vk, lParamUp);
+        return true;
+    }
+
+    /// <summary>
+    /// Sends a background left-click at normalized (0..1, 0..1) client coordinates inside the game window.
+    /// Used for smooth circular click-to-move roaming.
+    /// </summary>
+    public bool SendClickNormalized(float normX, float normY, int holdMs = 35)
+    {
+        if (!HasValidWindow || !GetClientRect(TargetWindowHandle, out var rect) || rect.Width <= 0 || rect.Height <= 0)
+            return false;
+
+        int x = Math.Clamp((int)(rect.Width * normX), 4, rect.Width - 4);
+        int y = Math.Clamp((int)(rect.Height * normY), 4, rect.Height - 4);
+        IntPtr lParam = (IntPtr)((y << 16) | (x & 0xFFFF));
+
+        PostMessage(TargetWindowHandle, WmMouseMove, IntPtr.Zero, lParam);
+        PostMessage(TargetWindowHandle, WmLButtonDown, (IntPtr)1, lParam);
+        if (holdMs > 0) Thread.Sleep(holdMs);
+        PostMessage(TargetWindowHandle, WmLButtonUp, IntPtr.Zero, lParam);
         return true;
     }
 
